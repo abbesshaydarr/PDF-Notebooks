@@ -1,0 +1,748 @@
+using System;
+using System.Collections.ObjectModel;
+using System.Linq;
+using System.Numerics;
+using System.Runtime.InteropServices;
+using System.Threading.Tasks;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using PdfNotebooks.Models;
+using PdfNotebooks.Services;
+using Windows.ApplicationModel.DataTransfer;
+using Windows.Storage;
+using Windows.Storage.Pickers;
+using WinRT.Interop;
+
+namespace PdfNotebooks.Views;
+
+public sealed partial class MainWindow : Window
+{
+    public ObservableCollection<Notebook> Notebooks => App.Library.Notebooks;
+
+    /// <summary>Sections belonging to whichever notebook is currently selected.</summary>
+    public ObservableCollection<Section> CurrentSections { get; } = new();
+
+    /// <summary>Matching PDFs across all notebooks when the search box is active.</summary>
+    public ObservableCollection<SearchResultItem> SearchResults { get; } = new();
+
+    private Notebook? _selectedNotebook;
+    private PdfItem? _draggedPdf;
+    private Section? _draggedFromSection;
+    private Section? _draggedSection;
+    private double _notebooksWidth = 260;
+    private double _sectionsWidth = 320;
+    private bool _dockedNotebooksVisible = true;
+    private bool _dockedSectionsVisible = true;
+
+    public MainWindow()
+    {
+        InitializeComponent();
+        Title = "PDF Notebooks";
+        Viewer.PageChanged += Viewer_PageChanged;
+        Viewer.ListsVisibilityChanged += (_, isOpen) =>
+        {
+            if (App.Settings.Current.UseFloatingSidebars)
+                FloatingListsOverlay.Visibility = isOpen ? Visibility.Visible : Visibility.Collapsed;
+        };
+        Viewer.ShowNotebooksRequested += (_, _) => SetDockedNotebooksVisible(true);
+        Viewer.ShowSectionsRequested += (_, _) => SetDockedSectionsVisible(true);
+        Viewer.NotesSaveRequested += async (_, _) => await App.Library.SaveNowAsync();
+        Viewer.SettingsRequested += (_, _) => OpenSettings();
+        App.Settings.SettingsChanged += (_, _) => ApplySettings();
+        CurrentSections.CollectionChanged += (_, _) => UpdateEmptySectionsHint();
+        Closed += (_, _) => Viewer.FlushNotesSave();
+        ApplySettings();
+        _ = InitializeAsync();
+    }
+
+    private void UpdateEmptySectionsHint()
+    {
+        EmptySectionsHint.Visibility = _selectedNotebook != null && CurrentSections.Count == 0
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+    }
+
+    private async Task InitializeAsync()
+    {
+        await App.Library.InitializeAsync();
+        // Notebooks binds directly via x:Bind on an ObservableCollection reference,
+        // but x:Bind captured the collection instance at construction time of the
+        // XAML page; since InitializeAsync may replace the reference, refresh here.
+        NotebooksListView.ItemsSource = Notebooks;
+
+        if (Notebooks.Count == 0)
+        {
+            await App.Library.CreateNotebookAsync("My First Notebook", "#4F8EF7");
+        }
+
+        if (Notebooks.Count > 0)
+        {
+            NotebooksListView.SelectedIndex = 0;
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // Notebook selection -> refresh Sections pane
+    // ---------------------------------------------------------------------
+
+    private void NotebooksListView_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        _selectedNotebook = NotebooksListView.SelectedItem as Notebook;
+        CurrentSections.Clear();
+
+        if (_selectedNotebook != null)
+        {
+            foreach (var section in _selectedNotebook.Sections)
+                CurrentSections.Add(section);
+
+            CurrentNotebookTitle.Text = _selectedNotebook.Name;
+            AddSectionButton.IsEnabled = true;
+        }
+        else
+        {
+            CurrentNotebookTitle.Text = "Select a notebook";
+            AddSectionButton.IsEnabled = false;
+        }
+
+        _viewingPdf = null;
+        Viewer.Clear();
+        UpdateEmptySectionsHint();
+    }
+
+    private void OpenSettings()
+    {
+        SettingsView.RefreshFromSettings();
+        SettingsView.Visibility = Visibility.Visible;
+    }
+
+    private void SettingsView_BackRequested(object? sender, EventArgs e)
+    {
+        SettingsView.Visibility = Visibility.Collapsed;
+    }
+
+    private void ApplySettings()
+    {
+        var s = App.Settings.Current;
+
+        RootGrid.RequestedTheme = s.Theme switch
+        {
+            "Light" => ElementTheme.Light,
+            "Dark" => ElementTheme.Dark,
+            _ => ElementTheme.Default
+        };
+
+        Viewer.RememberLastPage = s.RememberLastPage;
+        Viewer.ApplyDefaultZoom(s.DefaultZoomPercent);
+        ApplyLayoutMode(s.UseFloatingSidebars);
+    }
+
+    private void ApplyLayoutMode(bool useFloating)
+    {
+        if (useFloating)
+        {
+            DockedNotebooksColumn.Width = new GridLength(0);
+            DockedSectionsColumn.Width = new GridLength(0);
+            Grid.SetColumn(Viewer, 0);
+            Grid.SetColumnSpan(Viewer, 3);
+
+            Grid.SetColumn(FloatingListsOverlay, 0);
+            Grid.SetColumnSpan(FloatingListsOverlay, 3);
+            FloatingListsOverlay.HorizontalAlignment = HorizontalAlignment.Left;
+            FloatingListsOverlay.VerticalAlignment = VerticalAlignment.Top;
+            FloatingListsOverlay.Margin = new Thickness(12, 52, 12, 12);
+            FloatingListsOverlay.Visibility = Viewer.IsListsOpen ? Visibility.Visible : Visibility.Collapsed;
+
+            NotebooksColumn.Width = new GridLength(_notebooksWidth);
+            SectionsColumn.Width = new GridLength(_sectionsWidth);
+            NotebooksPane.Visibility = Visibility.Visible;
+            SectionsPane.Visibility = Visibility.Visible;
+
+            NotebooksPane.VerticalAlignment = VerticalAlignment.Top;
+            SectionsPane.VerticalAlignment = VerticalAlignment.Top;
+            UpdateFloatingMaxHeights(RootGrid.ActualHeight);
+
+            NotebooksPane.CornerRadius = new CornerRadius(10);
+            SectionsPane.CornerRadius = new CornerRadius(10);
+            NotebooksPane.BorderThickness = new Thickness(1);
+            SectionsPane.BorderThickness = new Thickness(1);
+            SectionsPane.Margin = new Thickness(8, 0, 0, 0);
+            NotebooksPane.Translation = new Vector3(0, 0, 24);
+            SectionsPane.Translation = new Vector3(0, 0, 24);
+
+            CollapseNotebooksButton.Visibility = Visibility.Collapsed;
+            CollapseSectionsButton.Visibility = Visibility.Collapsed;
+            HideListsButton.Visibility = Visibility.Visible;
+            Viewer.ConfigureSidebarButtons(true, true, true);
+        }
+        else
+        {
+            Grid.SetColumn(Viewer, 2);
+            Grid.SetColumnSpan(Viewer, 1);
+
+            Grid.SetColumn(FloatingListsOverlay, 0);
+            Grid.SetColumnSpan(FloatingListsOverlay, 2);
+            FloatingListsOverlay.HorizontalAlignment = HorizontalAlignment.Stretch;
+            FloatingListsOverlay.VerticalAlignment = VerticalAlignment.Stretch;
+            FloatingListsOverlay.Margin = new Thickness(0);
+            FloatingListsOverlay.Visibility = Visibility.Visible;
+
+            NotebooksPane.VerticalAlignment = VerticalAlignment.Stretch;
+            SectionsPane.VerticalAlignment = VerticalAlignment.Stretch;
+            NotebooksPane.MaxHeight = double.PositiveInfinity;
+            SectionsPane.MaxHeight = double.PositiveInfinity;
+
+            NotebooksPane.CornerRadius = new CornerRadius(0);
+            SectionsPane.CornerRadius = new CornerRadius(0);
+            NotebooksPane.BorderThickness = new Thickness(0);
+            SectionsPane.BorderThickness = new Thickness(0);
+            SectionsPane.Margin = new Thickness(0);
+            NotebooksPane.Translation = Vector3.Zero;
+            SectionsPane.Translation = Vector3.Zero;
+
+            CollapseNotebooksButton.Visibility = Visibility.Visible;
+            CollapseSectionsButton.Visibility = Visibility.Visible;
+            HideListsButton.Visibility = Visibility.Collapsed;
+            ApplyDockedVisibility();
+        }
+    }
+
+    private void ApplyDockedVisibility()
+    {
+        DockedNotebooksColumn.Width = _dockedNotebooksVisible ? new GridLength(_notebooksWidth) : new GridLength(0);
+        NotebooksColumn.Width = _dockedNotebooksVisible ? new GridLength(_notebooksWidth) : new GridLength(0);
+        NotebooksPane.Visibility = _dockedNotebooksVisible ? Visibility.Visible : Visibility.Collapsed;
+
+        DockedSectionsColumn.Width = _dockedSectionsVisible ? new GridLength(_sectionsWidth) : new GridLength(0);
+        SectionsColumn.Width = _dockedSectionsVisible ? new GridLength(_sectionsWidth) : new GridLength(0);
+        SectionsPane.Visibility = _dockedSectionsVisible ? Visibility.Visible : Visibility.Collapsed;
+
+        Viewer.ConfigureSidebarButtons(false, _dockedNotebooksVisible, _dockedSectionsVisible);
+    }
+
+    private void SetDockedNotebooksVisible(bool visible)
+    {
+        _dockedNotebooksVisible = visible;
+        if (!App.Settings.Current.UseFloatingSidebars)
+            ApplyDockedVisibility();
+    }
+
+    private void SetDockedSectionsVisible(bool visible)
+    {
+        _dockedSectionsVisible = visible;
+        if (!App.Settings.Current.UseFloatingSidebars)
+            ApplyDockedVisibility();
+    }
+
+    private void HideListsButton_Click(object sender, RoutedEventArgs e)
+    {
+        Viewer.SetListsOpen(false);
+    }
+
+    private void CollapseNotebooksButton_Click(object sender, RoutedEventArgs e)
+    {
+        SetDockedNotebooksVisible(false);
+    }
+
+    private void CollapseSectionsButton_Click(object sender, RoutedEventArgs e)
+    {
+        SetDockedSectionsVisible(false);
+    }
+
+    private void NotebooksSplitter_DragDelta(object? sender, double delta)
+    {
+        _notebooksWidth = Math.Clamp(_notebooksWidth + delta, 180, 480);
+        NotebooksColumn.Width = new GridLength(_notebooksWidth);
+        if (!App.Settings.Current.UseFloatingSidebars && _dockedNotebooksVisible)
+            DockedNotebooksColumn.Width = new GridLength(_notebooksWidth);
+    }
+
+    private void SectionsSplitter_DragDelta(object? sender, double delta)
+    {
+        _sectionsWidth = Math.Clamp(_sectionsWidth + delta, 220, 600);
+        SectionsColumn.Width = new GridLength(_sectionsWidth);
+        if (!App.Settings.Current.UseFloatingSidebars && _dockedSectionsVisible)
+            DockedSectionsColumn.Width = new GridLength(_sectionsWidth);
+    }
+
+    private void RootGrid_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (App.Settings.Current.UseFloatingSidebars)
+            UpdateFloatingMaxHeights(e.NewSize.Height);
+    }
+
+    private void UpdateFloatingMaxHeights(double rootHeight)
+    {
+        double available = rootHeight > 0 ? rootHeight - 64 : 520;
+        double maxHeight = Math.Max(220, available);
+        NotebooksPane.MaxHeight = maxHeight;
+        SectionsPane.MaxHeight = maxHeight;
+    }
+
+    // ---------------------------------------------------------------------
+    // Notebook CRUD
+    // ---------------------------------------------------------------------
+
+    private async void AddNotebookButton_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new RenameDialog("New Notebook", "Notebook name", "New Notebook") { XamlRoot = Content.XamlRoot };
+        var result = await dialog.ShowAsync();
+        if (result != ContentDialogResult.Primary) return;
+
+        string[] palette = { "#4F8EF7", "#E05B4E", "#38A169", "#D69E2E", "#9F7AEA", "#38B2AC" };
+        string color = palette[Notebooks.Count % palette.Length];
+
+        var nb = await App.Library.CreateNotebookAsync(dialog.ResultText, color);
+        NotebooksListView.SelectedItem = nb;
+    }
+
+    private async void RenameNotebook_Click(object sender, RoutedEventArgs e)
+    {
+        if (GetContextNotebook(sender) is not Notebook nb) return;
+        var dialog = new RenameDialog("Rename Notebook", "Notebook name", nb.Name) { XamlRoot = Content.XamlRoot };
+        var result = await dialog.ShowAsync();
+        if (result != ContentDialogResult.Primary) return;
+
+        await App.Library.RenameNotebookAsync(nb, dialog.ResultText);
+        if (ReferenceEquals(nb, _selectedNotebook)) CurrentNotebookTitle.Text = nb.Name;
+        RefreshSearchResults();
+    }
+
+    private async void NotebookColor_Click(object sender, RoutedEventArgs e)
+    {
+        if (GetContextNotebook(sender) is not Notebook nb) return;
+        if (sender is MenuFlyoutItem item && item.Tag is string hex)
+            await App.Library.UpdateNotebookColorAsync(nb, hex);
+    }
+
+    private async void DeleteNotebook_Click(object sender, RoutedEventArgs e)
+    {
+        if (GetContextNotebook(sender) is not Notebook nb) return;
+
+        var confirm = new ContentDialog
+        {
+            Title = "Delete notebook?",
+            Content = $"\"{nb.Name}\" and all {nb.PdfCount} PDF(s) inside it will be permanently deleted.",
+            PrimaryButtonText = "Delete",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Close,
+            XamlRoot = Content.XamlRoot
+        };
+        if (await confirm.ShowAsync() != ContentDialogResult.Primary) return;
+
+        bool wasSelected = ReferenceEquals(nb, _selectedNotebook);
+        await App.Library.DeleteNotebookAsync(nb);
+
+        if (wasSelected)
+        {
+            NotebooksListView.SelectedItem = Notebooks.FirstOrDefault();
+        }
+    }
+
+    private Notebook? GetContextNotebook(object sender)
+    {
+        // Context menu items don't carry Tag automatically from the ListView item;
+        // use the currently selected notebook in the list as the target, which
+        // matches since right-click also selects the item by default ListView behavior.
+        return NotebooksListView.SelectedItem as Notebook;
+    }
+
+    // Right-tap selects the item first so the context menu target is correct.
+    private void NotebookItem_RightTapped(object sender, RightTappedRoutedEventArgs e)
+    {
+        if (sender is FrameworkElement fe && fe.DataContext is Notebook nb)
+        {
+            NotebooksListView.SelectedItem = nb;
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // Section CRUD  (Sections are virtual — no folder is ever created)
+    // ---------------------------------------------------------------------
+
+    private async void AddSectionButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_selectedNotebook is null) return;
+        var dialog = new RenameDialog("New Section", "Section name", "New Section") { XamlRoot = Content.XamlRoot };
+        var result = await dialog.ShowAsync();
+        if (result != ContentDialogResult.Primary) return;
+
+        var section = await App.Library.CreateSectionAsync(_selectedNotebook, dialog.ResultText);
+        CurrentSections.Add(section);
+    }
+
+    private static readonly (string Label, string Glyph)[] SectionIconChoices =
+    {
+        ("Document", "\uE8A5"),
+        ("Folder", "\uE8B7"),
+        ("Book", "\uE82D"),
+        ("Library", "\uE8F1"),
+        ("Star", "\uE734"),
+        ("Bookmark", "\uE8A4"),
+        ("Tag", "\uE8EC"),
+        ("Code", "\uE943"),
+    };
+
+    private void SectionHeader_RightTapped(object sender, RightTappedRoutedEventArgs e)
+    {
+        if (sender is FrameworkElement fe && fe.Tag is Section s)
+        {
+            var flyout = new MenuFlyout();
+
+            var rename = new MenuFlyoutItem { Text = "Rename section", Icon = new FontIcon { Glyph = "\uE70F" } };
+            rename.Click += async (_, _) => await RenameSectionAsync(s);
+            flyout.Items.Add(rename);
+
+            var iconMenu = new MenuFlyoutSubItem { Text = "Change icon", Icon = new FontIcon { Glyph = "\uE771" } };
+            foreach (var (label, glyph) in SectionIconChoices)
+            {
+                var option = new MenuFlyoutItem { Text = label, Icon = new FontIcon { Glyph = glyph } };
+                option.Click += async (_, _) => await App.Library.UpdateSectionIconAsync(s, glyph);
+                iconMenu.Items.Add(option);
+            }
+            flyout.Items.Add(iconMenu);
+
+            flyout.Items.Add(new MenuFlyoutSeparator());
+
+            var delete = new MenuFlyoutItem { Text = "Delete section", Icon = new FontIcon { Glyph = "\uE74D" } };
+            delete.Click += async (_, _) => await DeleteSectionAsync(s);
+            flyout.Items.Add(delete);
+
+            flyout.ShowAt(fe, e.GetPosition(fe));
+            e.Handled = true;
+        }
+    }
+
+    private async Task RenameSectionAsync(Section section)
+    {
+        var dialog = new RenameDialog("Rename Section", "Section name", section.Name) { XamlRoot = Content.XamlRoot };
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+        await App.Library.RenameSectionAsync(section, dialog.ResultText);
+    }
+
+    private async Task DeleteSectionAsync(Section section)
+    {
+        if (_selectedNotebook is null) return;
+
+        var confirm = new ContentDialog
+        {
+            Title = "Delete section?",
+            Content = $"\"{section.Name}\" and its {section.Pdfs.Count} PDF(s) will be permanently deleted.",
+            PrimaryButtonText = "Delete",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Close,
+            XamlRoot = Content.XamlRoot
+        };
+        if (await confirm.ShowAsync() != ContentDialogResult.Primary) return;
+
+        await App.Library.DeleteSectionAsync(_selectedNotebook, section);
+        CurrentSections.Remove(section);
+    }
+
+    // ---------------------------------------------------------------------
+    // PDF import (COPY, never bind/reference original path)
+    // ---------------------------------------------------------------------
+
+    private async void AddPdfToSection_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement fe || fe.Tag is not Section section) return;
+
+        var picker = new FileOpenPicker();
+        var hwnd = WindowNative.GetWindowHandle(this);
+        InitializeWithWindow.Initialize(picker, hwnd);
+        picker.FileTypeFilter.Add(".pdf");
+        picker.SuggestedStartLocation = PickerLocationId.DocumentsLibrary;
+
+        var files = await picker.PickMultipleFilesAsync();
+        if (files is null || files.Count == 0) return;
+
+        foreach (var file in files)
+        {
+            // AddPdfToSectionAsync physically COPIES the bytes into the app's own
+            // Pdfs storage folder and only ever stores a generated file name
+            // afterwards — the original path (file.Path) is used once, here,
+            // purely as the copy source, and then discarded.
+            await App.Library.AddPdfToSectionAsync(section, file.Path);
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // Library search across all notebooks, sections, PDFs & notes
+    // ---------------------------------------------------------------------
+
+    private void SearchBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        RefreshSearchResults();
+    }
+
+    private void RefreshSearchResults()
+    {
+        string query = SearchBox.Text.Trim();
+        if (string.IsNullOrEmpty(query))
+        {
+            SearchResults.Clear();
+            SearchResultsPanel.Visibility = Visibility.Collapsed;
+            SectionsScrollViewer.Visibility = Visibility.Visible;
+            NoSearchResultsText.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        SectionsScrollViewer.Visibility = Visibility.Collapsed;
+        SearchResultsPanel.Visibility = Visibility.Visible;
+        SearchResults.Clear();
+
+        foreach (var nb in Notebooks)
+        {
+            foreach (var section in nb.Sections)
+            {
+                foreach (var pdf in section.Pdfs)
+                {
+                    if (ContainsIgnoreCase(pdf.Title, query) ||
+                        ContainsIgnoreCase(pdf.OriginalFileName, query) ||
+                        ContainsIgnoreCase(pdf.Notes, query) ||
+                        ContainsIgnoreCase(section.Name, query) ||
+                        ContainsIgnoreCase(nb.Name, query))
+                    {
+                        SearchResults.Add(new SearchResultItem
+                        {
+                            Notebook = nb,
+                            Section = section,
+                            Pdf = pdf
+                        });
+                    }
+                }
+            }
+        }
+
+        NoSearchResultsText.Visibility = SearchResults.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private static bool ContainsIgnoreCase(string? source, string query) =>
+        !string.IsNullOrEmpty(source) && source.Contains(query, StringComparison.OrdinalIgnoreCase);
+
+    private async void SearchResultsListView_ItemClick(object sender, ItemClickEventArgs e)
+    {
+        if (e.ClickedItem is not SearchResultItem result) return;
+
+        if (!ReferenceEquals(_selectedNotebook, result.Notebook))
+            NotebooksListView.SelectedItem = result.Notebook;
+
+        await OpenPdfAsync(result.Pdf);
+    }
+
+    // ---------------------------------------------------------------------
+    // PDF row interactions: open in viewer, rename, delete, drag to move
+    // ---------------------------------------------------------------------
+
+    private async void PdfRow_Tapped(object sender, TappedRoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement fe || fe.Tag is not PdfItem pdf) return;
+        await OpenPdfAsync(pdf);
+    }
+
+    private async Task OpenPdfAsync(PdfItem pdf)
+    {
+        string fullPath = StorageService.GetPdfFullPath(pdf.StoredFileName);
+        int previousPageCount = pdf.PageCount;
+        _viewingPdf = pdf;
+        await Viewer.LoadAsync(pdf, fullPath);
+        if (pdf.PageCount != previousPageCount)
+            await App.Library.SaveNowAsync();
+    }
+
+    private PdfItem? _viewingPdf;
+
+    private async void Viewer_PageChanged(object? sender, int page)
+    {
+        if (_viewingPdf != null)
+            await App.Library.UpdatePdfLastPageAsync(_viewingPdf, page);
+    }
+
+    private void PdfRow_RightTapped(object sender, RightTappedRoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement fe || fe.Tag is not PdfItem pdf) return;
+        var ownerSection = FindSectionContaining(pdf);
+        if (ownerSection is null) return;
+
+        var flyout = new MenuFlyout();
+
+        var rename = new MenuFlyoutItem { Text = "Rename", Icon = new FontIcon { Glyph = "\uE70F" } };
+        rename.Click += async (_, _) =>
+        {
+            var dialog = new RenameDialog("Rename PDF", "Title", pdf.Title) { XamlRoot = Content.XamlRoot };
+            if (await dialog.ShowAsync() == ContentDialogResult.Primary)
+            {
+                await App.Library.RenamePdfAsync(pdf, dialog.ResultText);
+                if (ReferenceEquals(_viewingPdf, pdf))
+                    Viewer.UpdateTitle(pdf.Title);
+            }
+        };
+        flyout.Items.Add(rename);
+
+        var delete = new MenuFlyoutItem { Text = "Delete", Icon = new FontIcon { Glyph = "\uE74D" } };
+        delete.Click += async (_, _) =>
+        {
+            var confirm = new ContentDialog
+            {
+                Title = "Delete PDF?",
+                Content = $"\"{pdf.Title}\" will be permanently deleted from the library.",
+                PrimaryButtonText = "Delete",
+                CloseButtonText = "Cancel",
+                DefaultButton = ContentDialogButton.Close,
+                XamlRoot = Content.XamlRoot
+            };
+            if (await confirm.ShowAsync() != ContentDialogResult.Primary) return;
+
+            await App.Library.DeletePdfAsync(ownerSection, pdf);
+            if (ReferenceEquals(_viewingPdf, pdf))
+            {
+                Viewer.Clear();
+                _viewingPdf = null;
+            }
+        };
+        flyout.Items.Add(delete);
+
+        flyout.ShowAt(fe, e.GetPosition(fe));
+        e.Handled = true;
+    }
+
+    private Section? FindSectionContaining(PdfItem pdf)
+    {
+        foreach (var section in CurrentSections)
+            if (section.Pdfs.Contains(pdf))
+                return section;
+        return null;
+    }
+
+    // --- Drag-and-drop: move PDFs between sections/notebooks, move sections between notebooks, or drop .pdf files from Explorer ---
+
+    private void PdfRow_DragStarting(UIElement sender, DragStartingEventArgs args)
+    {
+        if (sender is not FrameworkElement fe || fe.Tag is not PdfItem pdf) return;
+        _draggedSection = null;
+        _draggedPdf = pdf;
+        _draggedFromSection = FindSectionContaining(pdf);
+        args.Data.RequestedOperation = DataPackageOperation.Move;
+    }
+
+    private void SectionHeader_DragStarting(UIElement sender, DragStartingEventArgs args)
+    {
+        if (sender is not FrameworkElement fe || fe.Tag is not Section section) return;
+        _draggedPdf = null;
+        _draggedFromSection = null;
+        _draggedSection = section;
+        args.Data.RequestedOperation = DataPackageOperation.Move;
+    }
+
+    private void Drag_DropCompleted(UIElement sender, DropCompletedEventArgs args)
+    {
+        _draggedPdf = null;
+        _draggedFromSection = null;
+        _draggedSection = null;
+    }
+
+    private void SectionHeader_DragOver(object sender, DragEventArgs e)
+    {
+        if (_draggedPdf != null)
+        {
+            e.AcceptedOperation = DataPackageOperation.Move;
+        }
+        else if (e.DataView.Contains(StandardDataFormats.StorageItems))
+        {
+            e.AcceptedOperation = DataPackageOperation.Copy;
+        }
+    }
+
+    private async void SectionHeader_Drop(object sender, DragEventArgs e)
+    {
+        if (sender is not FrameworkElement fe) return;
+        Section? targetSection = FindAncestorSectionTag(fe);
+        if (targetSection is null) return;
+
+        if (_draggedPdf != null && _draggedFromSection != null)
+        {
+            await App.Library.MovePdfAsync(_draggedFromSection, targetSection, _draggedPdf);
+            _draggedPdf = null;
+            _draggedFromSection = null;
+            return;
+        }
+
+        if (e.DataView.Contains(StandardDataFormats.StorageItems))
+        {
+            var items = await e.DataView.GetStorageItemsAsync();
+            foreach (var item in items)
+            {
+                if (item is StorageFile file &&
+                    string.Equals(System.IO.Path.GetExtension(file.Path), ".pdf", StringComparison.OrdinalIgnoreCase))
+                {
+                    await App.Library.AddPdfToSectionAsync(targetSection, file.Path);
+                }
+            }
+        }
+    }
+
+    private static Section? FindAncestorSectionTag(DependencyObject element)
+    {
+        DependencyObject? current = element;
+        while (current != null)
+        {
+            if (current is FrameworkElement fe && fe.Tag is Section s) return s;
+            current = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(current);
+        }
+        return null;
+    }
+
+    private void NotebookItem_DragOver(object sender, DragEventArgs e)
+    {
+        if (sender is not FrameworkElement fe || fe.DataContext is not Notebook targetNotebook)
+        {
+            e.AcceptedOperation = DataPackageOperation.None;
+            return;
+        }
+
+        if (ReferenceEquals(targetNotebook, _selectedNotebook) || (_draggedSection is null && _draggedPdf is null))
+        {
+            e.AcceptedOperation = DataPackageOperation.None;
+            return;
+        }
+
+        e.AcceptedOperation = DataPackageOperation.Move;
+    }
+
+    private async void NotebookItem_Drop(object sender, DragEventArgs e)
+    {
+        if (_selectedNotebook is null) return;
+        if (sender is not FrameworkElement fe || fe.DataContext is not Notebook targetNotebook) return;
+        if (ReferenceEquals(targetNotebook, _selectedNotebook)) return;
+
+        if (_draggedSection != null)
+        {
+            var section = _draggedSection;
+            _draggedSection = null;
+            await App.Library.MoveSectionAsync(_selectedNotebook, targetNotebook, section);
+            CurrentSections.Remove(section);
+            return;
+        }
+
+        if (_draggedPdf != null && _draggedFromSection != null)
+        {
+            var pdf = _draggedPdf;
+            var fromSection = _draggedFromSection;
+            _draggedPdf = null;
+            _draggedFromSection = null;
+
+            var targetSection = targetNotebook.Sections.FirstOrDefault()
+                ?? await App.Library.CreateSectionAsync(targetNotebook, "General");
+
+            await App.Library.MovePdfAsync(fromSection, targetSection, pdf);
+        }
+    }
+}
+
+public sealed class SearchResultItem
+{
+    public Notebook Notebook { get; set; } = null!;
+    public Section Section { get; set; } = null!;
+    public PdfItem Pdf { get; set; } = null!;
+    public string LocationText => $"{Notebook.Name}  ›  {Section.Name}";
+}
