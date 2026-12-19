@@ -57,6 +57,8 @@ PDF-Notebooks keeps all your PDFs in one place and lets you group them the way y
 ```text
 PDF-Notebooks.sln
 │
+├─ LICENSE                              MIT License
+│
 ├─ PDF-Notebooks/                        WinUI 3 app project
 │  ├─ Assets/app.ico                    App and window icon
 │  ├─ Models/
@@ -193,4 +195,4 @@ The detailed guide is in Releases.
 
 ## License
 
-No license file is included in this repository.
+This project is licensed under the MIT License. See the [LICENSE](LICENSE) file for details.
