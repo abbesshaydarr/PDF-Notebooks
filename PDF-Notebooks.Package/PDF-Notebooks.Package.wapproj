@@ -82,6 +82,8 @@
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.26100.7705" PrivateAssets="all" />
   </ItemGroup>
   <ItemGroup>
-    <ProjectReference Include="..\PDF-Notebooks\PDF-Notebooks.csproj" />
+    <ProjectReference Include="..\PDF-Notebooks\PDF-Notebooks.csproj">
+      <AdditionalProperties>ForMsixPackage=true</AdditionalProperties>
+    </ProjectReference>
   </ItemGroup>
 </Project>

@@ -11,11 +11,15 @@ namespace PDF_Notebooks.Services;
 /// <summary>
 /// Owns all on-disk layout for the app.
 ///
-/// Layout (all inside the folder the .exe runs from, i.e. "program's folder"):
+/// Layout:
 ///
-///   &lt;AppDir&gt;\AppData\
+///   &lt;AppDir&gt;\AppData\                          (unpackaged run)
+///   %LOCALAPPDATA%\Packages\&lt;Package&gt;\LocalState\AppData\   (installed MSIX package)
 ///       library.json          <- the full Notebook/Section/Pdf index (the "database")
 ///       Pdfs\                 <- flat folder of every COPIED pdf, named by Guid.pdf
+///
+/// An MSIX install lives in WindowsApps, which is read-only, so packaged runs
+/// keep their data in the user's local app data folder instead.
 ///
 /// IMPORTANT: Sections are never represented as folders. Only Notebooks and the
 /// flat Pdfs store exist on disk; Section structure lives exclusively inside library.json.
@@ -27,7 +31,26 @@ public static class StorageService
     private const string LibraryFileName = "library.json";
 
     public static string BaseDir { get; } = AppContext.BaseDirectory;
-    public static string AppDataFolderPath { get; } = Path.Combine(BaseDir, AppDataDirName);
+    public static string AppDataFolderPath { get; } = ResolveAppDataFolderPath();
+
+    private static string ResolveAppDataFolderPath()
+    {
+        try
+        {
+            // Throws when the app has no package identity (unpackaged run).
+            if (Windows.ApplicationModel.Package.Current is not null)
+            {
+                string localFolder = Windows.Storage.ApplicationData.Current.LocalFolder.Path;
+                if (!string.IsNullOrEmpty(localFolder))
+                    return Path.Combine(localFolder, AppDataDirName);
+            }
+        }
+        catch
+        {
+            // Unpackaged run: fall through to the folder next to the .exe.
+        }
+        return Path.Combine(BaseDir, AppDataDirName);
+    }
     public static string PdfsFolderPath { get; } = Path.Combine(AppDataFolderPath, PdfsDirName);
     public static string LibraryFilePath { get; } = Path.Combine(AppDataFolderPath, LibraryFileName);
 

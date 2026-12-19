@@ -13,11 +13,19 @@
     <AppendRuntimeIdentifierToOutputPath>false</AppendRuntimeIdentifierToOutputPath>
     <UseWinUI>true</UseWinUI>
     <EnableMsixTooling>true</EnableMsixTooling>
-    <WindowsPackageType>None</WindowsPackageType>
-    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <LangVersion>latest</LangVersion>
+  </PropertyGroup>
+
+  <!--
+    Direct builds (dotnet run or F5 on this project) run unpackaged, so they carry
+    their own Windows App SDK. The packaging project passes ForMsixPackage=true and
+    packages the app against the Windows App Runtime framework package instead.
+  -->
+  <PropertyGroup Condition="'$(ForMsixPackage)' != 'true'">
+    <WindowsPackageType>None</WindowsPackageType>
+    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
   </PropertyGroup>
 
   <ItemGroup>

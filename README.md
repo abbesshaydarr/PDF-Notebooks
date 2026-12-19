@@ -107,7 +107,7 @@ flowchart TB
 ```text
 PDF-Notebooks.sln
 │
-├─ PDF-Notebooks/                        WinUI 3 app (unpackaged build)
+├─ PDF-Notebooks/                        WinUI 3 app project
 │  ├─ Assets/app.ico                    App and window icon
 │  ├─ Models/
 │  │  ├─ LibraryModels.cs               Notebook, Section, PdfItem
@@ -137,7 +137,7 @@ PDF-Notebooks.sln
 
 ## Data storage
 
-All data lives in an `AppData` folder next to the executable:
+All data lives in an `AppData` folder. An unpackaged run keeps it next to the executable. An installed MSIX package keeps it in the package's local data folder: `%LOCALAPPDATA%\Packages\<Package>\LocalState\AppData` (the install folder is read-only).
 
 ```text
 PDF-Notebooks.exe
@@ -169,7 +169,7 @@ AppData/
 | PDF rendering | `Windows.Data.Pdf` |
 | Persistence | System.Text.Json |
 | Target OS | Windows 10 1809 (build 17763) or later |
-| Packages | Self-contained `PDF-Notebooks.Package` (x64 MSIX) |
+| Packages | `PDF-Notebooks.Package` (x64 MSIX, uses the Windows App Runtime 1.5 framework package) |
 
 ---
 
@@ -192,7 +192,7 @@ dotnet build -p:Platform=x64
 dotnet run -p:Platform=x64
 ```
 
-The first launch creates `AppData` next to the built executable and adds one starter notebook.
+The first launch creates `AppData` next to the built executable (or in the package's `LocalState\AppData` folder for an installed MSIX) and adds one starter notebook.
 
 ### Build the x64 MSIX
 
