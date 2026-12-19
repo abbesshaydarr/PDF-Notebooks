@@ -31,7 +31,8 @@ PDF-Notebooks keeps all your PDFs in one place and lets you group them the way y
 | **PDFs** | Import one or more PDFs, rename and delete them, and read them in the viewer. |
 | **Drag and drop** | Move a PDF to another section, move a section to another notebook, or drop `.pdf` files from Explorer onto a section. |
 | **Search** | Search across all notebook names, section names, PDF titles, file names, and notes. |
-| **Viewer** | Continuous page scrolling, page navigation, zoom (50%–250%), fit page to width, and a notes pane per PDF. |
+| **Viewer** | Continuous page scrolling, page navigation, zoom (50%–250%), fit page to width, and a notes pane per PDF. Zoom with the slider, Ctrl+mouse wheel, or a two-finger pinch on a touchpad. |
+| **Annotations** | Draw smooth freehand ink on any page. Add as many pencils as you want, each with a color and a size you pick. Change the size of the active pencil with the size slider. Erase strokes with the eraser. The tools sit in a floating toolbar at the bottom of the viewer; the **Ink** button in the top toolbar shows or hides it. Strokes and pencils are saved. |
 | **Resume** | Reopen each PDF on the last page you viewed. |
 | **Layouts** | Floating auto-grow list cards or standard docked sidebars. |
 | **Appearance** | Dark, Light, or follow the Windows theme. |
@@ -105,6 +106,7 @@ AppData/
 - **Copy, never link.** On import, the file bytes are copied to `Pdfs/<guid>.pdf`. After that, the original path is not stored or used again. Moving or deleting the original file does not affect your library.
 - **Sections are virtual.** No folder is created for a section. The hierarchy exists only in `library.json`.
 - **Flat storage.** Every PDF from every notebook lives in the single `Pdfs` folder.
+- **Ink annotations.** Pencil strokes are saved per PDF in the `Ink` folder, one JSON file per PDF entry. Your pencils (color and size) are saved in `Ink\pencils.json`.
 - **Safe saves.** `library.json` and `settings.json` are written to a `.tmp` file first and then replace the real file. A crash during save cannot corrupt the index.
 - **Corrupt index recovery.** If `library.json` cannot be parsed, the app keeps a timestamped backup copy and starts with an empty library.
 - **Delete removes files.** Deleting a PDF, section, or notebook also deletes the matching copied PDF files from `Pdfs`.
@@ -187,7 +189,7 @@ The detailed guide is in Releases.
 
 - The library is local to each Windows user and machine. There is no cloud sync.
 - Search is a simple case-insensitive text match. It does not index the text inside PDF pages.
-- PDF text selection, highlighting, and annotations are not supported. Notes are plain text per PDF.
+- PDF text selection is not supported. Ink strokes are freehand only: no text highlighting and no typed text on the page. Notes are plain text per PDF.
 - A release build uses a self-signed test certificate. For broad public distribution without a certificate step, use a trusted code-signing certificate.
 - Possible next features: export and import of the library, per-section colors, and text search inside PDFs.
 

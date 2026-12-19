@@ -20,6 +20,8 @@ public class SettingsService
 
     public static string SettingsFilePath { get; } = Path.Combine(StorageService.AppDataFolderPath, SettingsFileName);
 
+    private static readonly System.Threading.SemaphoreSlim SaveLock = new(1, 1);
+
     public AppSettings Current { get; private set; } = new();
 
     public event EventHandler? SettingsChanged;
@@ -65,15 +67,38 @@ public class SettingsService
 
     public async Task SaveAsync()
     {
-        StorageService.EnsureFoldersExist();
         string json = JsonSerializer.Serialize(Current, JsonOptions);
-        string tmpPath = SettingsFilePath + ".tmp";
-        await File.WriteAllTextAsync(tmpPath, json);
 
-        if (File.Exists(SettingsFilePath))
-            File.Replace(tmpPath, SettingsFilePath, null);
-        else
-            File.Move(tmpPath, SettingsFilePath);
+        await SaveLock.WaitAsync();
+        try
+        {
+            StorageService.EnsureFoldersExist();
+            string tmpPath = SettingsFilePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            await File.WriteAllTextAsync(tmpPath, json);
+
+            try
+            {
+                if (File.Exists(SettingsFilePath))
+                    File.Replace(tmpPath, SettingsFilePath, null);
+                else
+                    File.Move(tmpPath, SettingsFilePath);
+            }
+            finally
+            {
+                try
+                {
+                    if (File.Exists(tmpPath)) File.Delete(tmpPath);
+                }
+                catch
+                {
+                    // A leftover temp file is harmless.
+                }
+            }
+        }
+        finally
+        {
+            SaveLock.Release();
+        }
 
         SettingsChanged?.Invoke(this, EventArgs.Empty);
     }

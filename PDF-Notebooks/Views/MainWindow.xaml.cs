@@ -68,6 +68,7 @@ public sealed partial class MainWindow : Window
         App.Settings.SettingsChanged += (_, _) => ApplySettings();
         CurrentSections.CollectionChanged += (_, _) => UpdateEmptySectionsHint();
         Closed += (_, _) => Viewer.FlushNotesSave();
+        RootGrid.ActualThemeChanged += (_, _) => ApplyTitleBarTheme(RootGrid.ActualTheme == ElementTheme.Dark);
         ApplySettings();
         _ = InitializeAsync();
     }
@@ -141,16 +142,67 @@ public sealed partial class MainWindow : Window
     {
         var s = App.Settings.Current;
 
-        RootGrid.RequestedTheme = s.Theme switch
+        var theme = s.Theme switch
         {
             "Light" => ElementTheme.Light,
             "Dark" => ElementTheme.Dark,
             _ => ElementTheme.Default
         };
+        RootGrid.RequestedTheme = theme;
+
+        bool isDark = theme == ElementTheme.Dark
+            || (theme == ElementTheme.Default && Application.Current.RequestedTheme == ApplicationTheme.Dark);
+        ApplyTitleBarTheme(isDark);
 
         Viewer.RememberLastPage = s.RememberLastPage;
         Viewer.ApplyDefaultZoom(s.DefaultZoomPercent);
         ApplyLayoutMode(s.UseFloatingSidebars);
+    }
+
+    /// <summary>
+    /// Paints the system title bar with the same colors as the app, so the bar
+    /// does not stay light while the app is dark.
+    /// </summary>
+    private void ApplyTitleBarTheme(bool dark)
+    {
+        try
+        {
+            if (!Microsoft.UI.Windowing.AppWindowTitleBar.IsCustomizationSupported()) return;
+
+            var titleBar = AppWindow.TitleBar;
+            var background = dark
+                ? Windows.UI.Color.FromArgb(255, 30, 31, 34)
+                : Windows.UI.Color.FromArgb(255, 245, 246, 248);
+            var foreground = dark
+                ? Windows.UI.Color.FromArgb(255, 255, 255, 255)
+                : Windows.UI.Color.FromArgb(255, 30, 31, 34);
+            var inactiveForeground = dark
+                ? Windows.UI.Color.FromArgb(255, 170, 172, 176)
+                : Windows.UI.Color.FromArgb(255, 96, 100, 106);
+            var hover = dark
+                ? Windows.UI.Color.FromArgb(255, 61, 64, 71)
+                : Windows.UI.Color.FromArgb(255, 226, 229, 234);
+            var pressed = dark
+                ? Windows.UI.Color.FromArgb(255, 74, 77, 85)
+                : Windows.UI.Color.FromArgb(255, 213, 216, 222);
+
+            titleBar.BackgroundColor = background;
+            titleBar.InactiveBackgroundColor = background;
+            titleBar.ForegroundColor = foreground;
+            titleBar.InactiveForegroundColor = inactiveForeground;
+            titleBar.ButtonBackgroundColor = Microsoft.UI.Colors.Transparent;
+            titleBar.ButtonInactiveBackgroundColor = Microsoft.UI.Colors.Transparent;
+            titleBar.ButtonForegroundColor = foreground;
+            titleBar.ButtonInactiveForegroundColor = inactiveForeground;
+            titleBar.ButtonHoverBackgroundColor = hover;
+            titleBar.ButtonHoverForegroundColor = foreground;
+            titleBar.ButtonPressedBackgroundColor = pressed;
+            titleBar.ButtonPressedForegroundColor = foreground;
+        }
+        catch
+        {
+            // Title bar color is optional; Windows 10 does not support it.
+        }
     }
 
     private void ApplyLayoutMode(bool useFloating)

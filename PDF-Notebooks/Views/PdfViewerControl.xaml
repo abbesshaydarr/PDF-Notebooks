@@ -78,6 +78,15 @@
 
                 <Rectangle Width="1" Height="18" Fill="Gray" Opacity="0.35" Margin="4,0" />
 
+                <ToggleButton x:Name="InkToolbarToggleButton" Padding="8,4" IsEnabled="False"
+                              Checked="InkToolbarToggleButton_Changed" Unchecked="InkToolbarToggleButton_Changed"
+                              ToolTipService.ToolTip="Show or hide the ink toolbar" AutomationProperties.Name="Show or hide the ink toolbar">
+                    <StackPanel Orientation="Horizontal" Spacing="5">
+                        <FontIcon Glyph="&#xE70F;" FontSize="12" />
+                        <TextBlock Text="Ink" FontSize="12" VerticalAlignment="Center" />
+                    </StackPanel>
+                </ToggleButton>
+
                 <ToggleButton x:Name="NotesToggleButton" Padding="8,4" IsEnabled="False"
                               Checked="NotesToggleButton_Changed" Unchecked="NotesToggleButton_Changed"
                               ToolTipService.ToolTip="Toggle notes pane" AutomationProperties.Name="Toggle notes pane">
@@ -120,6 +129,66 @@
 
             <ProgressRing x:Name="LoadingRing" IsActive="False" IsHitTestVisible="False"
                           Width="42" Height="42" HorizontalAlignment="Center" VerticalAlignment="Center" />
+
+            <!-- Floating ink toolbar (pencils and eraser) -->
+            <Border x:Name="InkToolbar" Grid.Column="0"
+                    HorizontalAlignment="Center" VerticalAlignment="Bottom"
+                    Margin="0,0,0,20" Padding="6" CornerRadius="14"
+                    Background="{ThemeResource AppPanelBrush}"
+                    BorderThickness="1" Visibility="Collapsed">
+                <Border.BorderBrush>
+                    <SolidColorBrush Color="Gray" Opacity="0.4" />
+                </Border.BorderBrush>
+                <StackPanel Orientation="Horizontal" Spacing="4">
+                    <ScrollViewer HorizontalScrollBarVisibility="Auto" HorizontalScrollMode="Enabled"
+                                  VerticalScrollBarVisibility="Disabled" VerticalScrollMode="Disabled"
+                                  MaxWidth="520">
+                        <StackPanel x:Name="PencilsPanel" Orientation="Horizontal" Spacing="4" />
+                    </ScrollViewer>
+
+                    <Button x:Name="AddPencilButton" Padding="8" CornerRadius="10"
+                            ToolTipService.ToolTip="Add a pencil" AutomationProperties.Name="Add a pencil">
+                        <FontIcon Glyph="&#xE710;" FontSize="12" />
+                        <Button.Flyout>
+                            <Flyout Placement="Top">
+                                <StackPanel Spacing="10" Width="280">
+                                    <TextBlock Text="Pencil color" FontWeight="SemiBold" />
+                                    <ColorPicker x:Name="PencilColorPicker" IsAlphaEnabled="False"
+                                                 ColorSpectrumShape="Box"
+                                                 IsColorSliderVisible="True" IsColorChannelTextInputVisible="True"
+                                                 IsHexInputVisible="True" />
+                                    <TextBlock Text="Pencil size" FontWeight="SemiBold" />
+                                    <Slider x:Name="NewPencilSizeSlider" Minimum="1" Maximum="12"
+                                            StepFrequency="0.5" Value="2.5" />
+                                    <Button Content="Add pencil" Click="AddPencilButton_Click"
+                                            HorizontalAlignment="Right" Style="{StaticResource AccentButtonStyle}" />
+                                </StackPanel>
+                            </Flyout>
+                        </Button.Flyout>
+                    </Button>
+
+                    <Slider x:Name="PenSizeSlider" Width="90" Minimum="1" Maximum="12"
+                            StepFrequency="0.5" Value="2.5" VerticalAlignment="Center"
+                            IsEnabled="False" ValueChanged="PenSizeSlider_ValueChanged"
+                            ToolTipService.ToolTip="Pencil size" AutomationProperties.Name="Pencil size" />
+
+                    <Rectangle Width="1" Height="20" Fill="Gray" Opacity="0.35" Margin="4,0" />
+
+                    <ToggleButton x:Name="EraserButton" Click="EraserButton_Click"
+                                  Padding="8" CornerRadius="10"
+                                  ToolTipService.ToolTip="Eraser" AutomationProperties.Name="Eraser">
+                        <FontIcon Glyph="&#xE75C;" FontSize="14" />
+                    </ToggleButton>
+
+                    <Rectangle Width="1" Height="20" Fill="Gray" Opacity="0.35" Margin="4,0" />
+
+                    <Button x:Name="HideInkToolbarButton" Click="HideInkToolbarButton_Click"
+                            Padding="8" CornerRadius="10"
+                            ToolTipService.ToolTip="Hide the ink toolbar" AutomationProperties.Name="Hide the ink toolbar">
+                        <FontIcon Glyph="&#xE711;" FontSize="12" />
+                    </Button>
+                </StackPanel>
+            </Border>
 
             <!-- Collapsible Notes Pane -->
             <Grid x:Name="NotesPane" Grid.Column="1" Visibility="Collapsed" Background="{ThemeResource AppPanelBrush}">

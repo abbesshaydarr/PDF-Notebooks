@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.IO;
 using System.Text.Json;
@@ -17,6 +18,7 @@ namespace PDF_Notebooks.Services;
 ///   %LOCALAPPDATA%\Packages\&lt;Package&gt;\LocalState\AppData\   (installed MSIX package)
 ///       library.json          <- the full Notebook/Section/Pdf index (the "database")
 ///       Pdfs\                 <- flat folder of every COPIED pdf, named by Guid.pdf
+///       Ink\                  <- freehand pencil strokes per PDF (one .json per PdfItem.Id)
 ///
 /// An MSIX install lives in WindowsApps, which is read-only, so packaged runs
 /// keep their data in the user's local app data folder instead.
@@ -28,6 +30,8 @@ public static class StorageService
 {
     private const string AppDataDirName = "AppData";
     private const string PdfsDirName = "Pdfs";
+    private const string InkDirName = "Ink";
+    private const string PencilsFileName = "pencils.json";
     private const string LibraryFileName = "library.json";
 
     public static string BaseDir { get; } = AppContext.BaseDirectory;
@@ -52,6 +56,7 @@ public static class StorageService
         return Path.Combine(BaseDir, AppDataDirName);
     }
     public static string PdfsFolderPath { get; } = Path.Combine(AppDataFolderPath, PdfsDirName);
+    public static string InkFolderPath { get; } = Path.Combine(AppDataFolderPath, InkDirName);
     public static string LibraryFilePath { get; } = Path.Combine(AppDataFolderPath, LibraryFileName);
 
     private static readonly JsonSerializerOptions JsonOptions = new()
@@ -60,10 +65,74 @@ public static class StorageService
         PropertyNameCaseInsensitive = true,
     };
 
+    // Page changes can ask for a save while another save is still running.
+    // Run library saves one at a time so two saves never use the same temp file.
+    private static readonly System.Threading.SemaphoreSlim LibrarySaveLock = new(1, 1);
+
     public static void EnsureFoldersExist()
     {
         Directory.CreateDirectory(AppDataFolderPath);
         Directory.CreateDirectory(PdfsFolderPath);
+        Directory.CreateDirectory(InkFolderPath);
+    }
+
+    public static string GetInkFilePath(string pdfId) => Path.Combine(InkFolderPath, pdfId + ".json");
+
+    /// <summary>Saves the freehand ink strokes for one PDF entry.</summary>
+    public static void SaveInkFile(string pdfId, string json)
+    {
+        Directory.CreateDirectory(InkFolderPath);
+        File.WriteAllText(GetInkFilePath(pdfId), json);
+    }
+
+    /// <summary>Returns the saved ink JSON for one PDF entry, or null if it has none.</summary>
+    public static string? LoadInkFile(string pdfId)
+    {
+        string path = GetInkFilePath(pdfId);
+        return File.Exists(path) ? File.ReadAllText(path) : null;
+    }
+
+    public static string PencilsFilePath { get; } = Path.Combine(InkFolderPath, PencilsFileName);
+
+    /// <summary>Saves the user's pencils (color and size).</summary>
+    public static void SavePencils(IReadOnlyList<PencilPreset> pencils)
+    {
+        Directory.CreateDirectory(InkFolderPath);
+        File.WriteAllText(PencilsFilePath, JsonSerializer.Serialize(pencils));
+    }
+
+    /// <summary>Returns the saved pencils, or an empty list if there are none.</summary>
+    public static List<PencilPreset> LoadPencils()
+    {
+        try
+        {
+            if (!File.Exists(PencilsFilePath)) return new List<PencilPreset>();
+            string json = File.ReadAllText(PencilsFilePath);
+            if (string.IsNullOrWhiteSpace(json)) return new List<PencilPreset>();
+
+            try
+            {
+                var pencils = JsonSerializer.Deserialize<List<PencilPreset>>(json);
+                if (pencils is not null) return pencils;
+            }
+            catch
+            {
+                // Older file format: a list of color strings only.
+            }
+
+            var colors = JsonSerializer.Deserialize<List<string>>(json);
+            var result = new List<PencilPreset>();
+            if (colors is not null)
+            {
+                foreach (string color in colors)
+                    result.Add(new PencilPreset { Color = color });
+            }
+            return result;
+        }
+        catch
+        {
+            return new List<PencilPreset>();
+        }
     }
 
     public static string GetPdfFullPath(string storedFileName) => Path.Combine(PdfsFolderPath, storedFileName);
@@ -104,17 +173,48 @@ public static class StorageService
 
     public static async Task SaveLibraryAsync(ObservableCollection<Notebook> notebooks)
     {
-        EnsureFoldersExist();
         var list = new System.Collections.Generic.List<Notebook>(notebooks);
         string json = JsonSerializer.Serialize(list, JsonOptions);
-        string tmpPath = LibraryFilePath + ".tmp";
-        await File.WriteAllTextAsync(tmpPath, json);
 
-        // Atomic-ish replace so a crash mid-write never corrupts the real file.
-        if (File.Exists(LibraryFilePath))
-            File.Replace(tmpPath, LibraryFilePath, null);
-        else
-            File.Move(tmpPath, LibraryFilePath);
+        await LibrarySaveLock.WaitAsync();
+        try
+        {
+            EnsureFoldersExist();
+
+            // One temp file per save, so a second save can never consume the
+            // temp file that the first save is about to replace.
+            string tmpPath = LibraryFilePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            await File.WriteAllTextAsync(tmpPath, json);
+
+            try
+            {
+                // Atomic-ish replace so a crash mid-write never corrupts the real file.
+                if (File.Exists(LibraryFilePath))
+                    File.Replace(tmpPath, LibraryFilePath, null);
+                else
+                    File.Move(tmpPath, LibraryFilePath);
+            }
+            finally
+            {
+                TryDeleteFile(tmpPath);
+            }
+        }
+        finally
+        {
+            LibrarySaveLock.Release();
+        }
+    }
+
+    private static void TryDeleteFile(string path)
+    {
+        try
+        {
+            if (File.Exists(path)) File.Delete(path);
+        }
+        catch
+        {
+            // A leftover temp file is harmless; the next save ignores it.
+        }
     }
 
     public static async Task<ObservableCollection<Notebook>> LoadLibraryAsync()
