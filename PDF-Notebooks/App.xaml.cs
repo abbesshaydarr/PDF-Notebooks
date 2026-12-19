@@ -1,9 +1,9 @@
 using Microsoft.UI.Xaml;
-using PdfNotebooks.Models;
-using PdfNotebooks.Services;
-using PdfNotebooks.Views;
+using PDF_Notebooks.Models;
+using PDF_Notebooks.Services;
+using PDF_Notebooks.Views;
 
-namespace PdfNotebooks;
+namespace PDF_Notebooks;
 
 public partial class App : Application
 {

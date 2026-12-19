@@ -2,10 +2,10 @@ using System;
 using System.Linq;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using PdfNotebooks.Services;
+using PDF_Notebooks.Services;
 using Windows.System;
 
-namespace PdfNotebooks.Views;
+namespace PDF_Notebooks.Views;
 
 public sealed partial class SettingsPage : UserControl
 {

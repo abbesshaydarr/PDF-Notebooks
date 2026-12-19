@@ -4,7 +4,7 @@ using System.Collections.Specialized;
 using System.Text.Json.Serialization;
 using CommunityToolkit.Mvvm.ComponentModel;
 
-namespace PdfNotebooks.Models;
+namespace PDF_Notebooks.Models;
 
 /// <summary>
 /// Top-level container. A user can create many Notebooks.

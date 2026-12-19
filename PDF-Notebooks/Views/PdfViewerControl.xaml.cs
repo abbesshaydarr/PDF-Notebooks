@@ -8,14 +8,14 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media.Imaging;
-using PdfNotebooks.Models;
+using PDF_Notebooks.Models;
 using Windows.Data.Pdf;
 using Windows.Storage;
 using Windows.Storage.Streams;
 using Windows.System;
 using Windows.UI.Core;
 
-namespace PdfNotebooks.Views;
+namespace PDF_Notebooks.Views;
 
 /// <summary>
 /// Renders PDF pages continuously using the built-in Windows.Data.Pdf API

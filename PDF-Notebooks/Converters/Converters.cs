@@ -5,7 +5,7 @@ using Microsoft.UI.Xaml.Data;
 using Microsoft.UI.Xaml.Media;
 using Windows.UI;
 
-namespace PdfNotebooks.Converters;
+namespace PDF_Notebooks.Converters;
 
 public class HexToBrushConverter : IValueConverter
 {

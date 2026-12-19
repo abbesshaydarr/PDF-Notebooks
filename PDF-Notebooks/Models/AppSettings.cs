@@ -1,6 +1,6 @@
 using CommunityToolkit.Mvvm.ComponentModel;
 
-namespace PdfNotebooks.Models;
+namespace PDF_Notebooks.Models;
 
 /// <summary>
 /// Persisted application preferences. Exposed as an ObservableObject so XAML

@@ -1,5 +1,5 @@
 <ContentDialog
-    x:Class="PdfNotebooks.Views.RenameDialog"
+    x:Class="PDF_Notebooks.Views.RenameDialog"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     PrimaryButtonText="Save"

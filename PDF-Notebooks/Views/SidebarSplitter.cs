@@ -7,7 +7,7 @@ using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Shapes;
 
-namespace PdfNotebooks.Views;
+namespace PDF_Notebooks.Views;
 
 /// <summary>
 /// Lightweight horizontal resize handle placed on the right edge of a sidebar.

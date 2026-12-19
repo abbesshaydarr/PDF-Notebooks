@@ -2,9 +2,9 @@ using System;
 using System.IO;
 using System.Text.Json;
 using System.Threading.Tasks;
-using PdfNotebooks.Models;
+using PDF_Notebooks.Models;
 
-namespace PdfNotebooks.Services;
+namespace PDF_Notebooks.Services;
 
 /// <summary>
 /// Loads and persists AppSettings to &lt;AppDir&gt;\AppData\settings.json.

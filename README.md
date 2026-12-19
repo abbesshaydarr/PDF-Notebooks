@@ -1,92 +1,307 @@
-# PDF Notebooks (WinUI 3)
+# PDF-Notebooks
 
-A Windows desktop app that organizes PDFs into **Notebooks → Sections → PDFs**.
+<p align="center">
+  <img src="PDF-Notebooks/Assets/logo.png" width="160" alt="PDF-Notebooks logo" />
+</p>
 
-## How it meets your requirements
+<p align="center">
+  A Windows desktop app that organizes PDFs into <strong>Notebooks → Sections → PDFs</strong> and reads them in a built-in viewer.
+</p>
 
-- **Notebooks**: top-level containers, create as many as you want (left column).
-- **Sections**: a *purely logical* grouping inside a notebook — **not a folder**.
-  Sections only exist as entries inside `AppData\library.json`. No folder is ever
-  created for a section on disk.
-- **PDFs are always copied, never linked/bound.** When you click the "+" on a
-  section and pick a PDF, `StorageService.CopyPdfIntoStorageAsync` physically
-  copies the file's bytes into `AppData\Pdfs\<guid>.pdf` inside the program's own
-  folder. After that copy, the original file path is never stored or referenced
-  again — deleting, moving, or renaming the original source file has zero effect
-  on your library.
-- **Everything lives in the program's folder**: the app writes to
-  `<folder where the .exe runs from>\AppData\`:
-  ```
-  PdfNotebooks.exe
-  AppData\
-    library.json      <- all notebooks/sections/pdf metadata (the index)
-    Pdfs\
-      3f2a91....pdf    <- copied PDF files, flat, named by GUID
-      9b10cc....pdf
-  ```
-  Sections and notebooks are reconstructed purely from `library.json` at startup —
-  there is no notebook/section folder tree, only this one flat `Pdfs` folder plus
-  the JSON index.
-- **Organize**: rename/delete notebooks and sections via right-click context menus;
-  drag a PDF row onto a different section header to move it there (copied file
-  stays put on disk — only the JSON index entry moves, no extra copy is made).
-- **View**: click any PDF to render it in the right-hand viewer (built on the
-  built-in `Windows.Data.Pdf` API — no external PDF engine needed). Remembers last
-  page viewed per PDF, has zoom and page navigation.
+Built with **WinUI 3**, **.NET 10**, and the **Windows App SDK**. Packaged as a signed **x64 MSIX**.
 
-## Project layout
+---
 
+## Overview
+
+PDF-Notebooks keeps all your PDFs in one place and lets you group them the way you think: notebooks, sections inside each notebook, and PDFs inside each section.
+
+- PDFs are **copied** into the app's own storage on import, so the library does not depend on the original files.
+- Sections are **logical groups**, not folders. The whole hierarchy lives in one JSON index.
+- The viewer uses the built-in `Windows.Data.Pdf` API. No external PDF engine is needed.
+
+---
+
+## Features
+
+| Area | What you can do |
+| --- | --- |
+| **Notebooks** | Create, rename, recolor, and delete notebooks. |
+| **Sections** | Create, rename, change the icon, and delete sections inside a notebook. |
+| **PDFs** | Import one or more PDFs, rename and delete them, and read them in the viewer. |
+| **Drag and drop** | Move a PDF to another section, move a section to another notebook, or drop `.pdf` files from Explorer onto a section. |
+| **Search** | Search across all notebook names, section names, PDF titles, file names, and notes. |
+| **Viewer** | Continuous page scrolling, page navigation, zoom (50%–250%), fit page to width, and a notes pane per PDF. |
+| **Resume** | Reopen each PDF on the last page you viewed. |
+| **Layouts** | Floating auto-grow list cards or standard docked sidebars. |
+| **Appearance** | Dark, Light, or follow the Windows theme. |
+| **Settings** | Default zoom, file size display, remember last page, storage folder shortcut, reset to defaults. |
+
+---
+
+## Architecture
+
+```mermaid
+flowchart TB
+    subgraph Presentation["Presentation (WinUI 3)"]
+        MW[MainWindow<br/>Notebooks, Sections, PDFs, Search, Drag and drop]
+        PV[PdfViewerControl<br/>Windows.Data.Pdf renderer, zoom, notes]
+        SP[SettingsPage<br/>Preferences UI]
+        RD[RenameDialog<br/>Create and rename dialog]
+        CD[ContentDialog<br/>Delete confirmations]
+    end
+
+    subgraph Models["Models"]
+        NB[Notebook]
+        SE[Section]
+        PI[PdfItem]
+        AS[AppSettings]
+    end
+
+    subgraph Services["Services"]
+        LS[LibraryService<br/>In-memory CRUD and save after each change]
+        ST[StorageService<br/>File copy and JSON persistence]
+        SS[SettingsService<br/>Load and save settings]
+    end
+
+    subgraph Converters["Converters"]
+        CV[HexToBrush, PdfCount, FileSize, Visibility]
+    end
+
+    subgraph Storage["On-disk storage (AppData)"]
+        LJ[(library.json)]
+        SJ[(settings.json)]
+        PF[(Pdfs/<guid>.pdf)]
+    end
+
+    MW --> LS
+    MW --> PV
+    MW --> SP
+    MW --> RD
+    MW --> CD
+    MW --> Models
+    PV --> PI
+    SP --> AS
+    SP --> SS
+    LS --> ST
+    LS --> Models
+    SS --> SJ
+    ST --> LJ
+    ST --> PF
+    MW --> Converters
 ```
-PdfNotebooks.sln
-PdfNotebooks/
-  PdfNotebooks.csproj
-  app.manifest
-  App.xaml / App.xaml.cs
-  Models/LibraryModels.cs        <- Notebook, Section, PdfItem
-  Services/StorageService.cs     <- file copying + JSON persistence (the "copy not bind" logic)
-  Services/LibraryService.cs     <- in-memory CRUD over the library, saves after every change
-  Converters/Converters.cs       <- XAML value converters
-  Views/MainWindow.xaml(.cs)     <- 3-pane UI: Notebooks | Sections+PDFs | Viewer
-  Views/PdfViewerControl.xaml(.cs) <- page renderer using Windows.Data.Pdf
-  Views/RenameDialog.xaml(.cs)   <- shared rename/create dialog
+
+### Layer responsibilities
+
+| Layer | Responsibility |
+| --- | --- |
+| **Views** | XAML UI, event handlers, drag and drop, viewer, dialogs. |
+| **Models** | `Notebook`, `Section`, `PdfItem`, and `AppSettings`. Observable classes for XAML bindings. |
+| **Services** | `LibraryService` is the single source of truth for the in-memory tree. `StorageService` owns all file I/O. `SettingsService` owns preferences. |
+| **Converters** | Value converters for brushes, counters, file sizes, and visibility. |
+
+---
+
+## Project structure
+
+```text
+PDF-Notebooks.sln
+│
+├─ PDF-Notebooks/                        WinUI 3 app (unpackaged build)
+│  ├─ Assets/app.ico                    App and window icon
+│  ├─ Models/
+│  │  ├─ LibraryModels.cs               Notebook, Section, PdfItem
+│  │  └─ AppSettings.cs                 User preferences
+│  ├─ Services/
+│  │  ├─ LibraryService.cs              CRUD over the library, saves after each change
+│  │  ├─ StorageService.cs              PDF copy, library.json load/save
+│  │  └─ SettingsService.cs             settings.json load/save
+│  ├─ Converters/Converters.cs          XAML value converters
+│  ├─ Views/
+│  │  ├─ MainWindow.xaml(.cs)           Three-pane UI and main features
+│  │  ├─ PdfViewerControl.xaml(.cs)     PDF page renderer and notes pane
+│  │  ├─ SettingsPage.xaml(.cs)         Settings UI
+│  │  ├─ RenameDialog.xaml(.cs)         Shared create/rename dialog
+│  │  └─ SidebarSplitter.cs             Sidebar resize handle
+│  ├─ App.xaml(.cs)                     App startup and resources
+│  ├─ app.manifest                      DPI awareness and execution level
+│  └─ PDF-Notebooks.csproj
+│
+└─ PDF-Notebooks.Package/                MSIX packaging project
+   ├─ Package.appxmanifest              Identity, tiles, capabilities
+   ├─ PDF-Notebooks.Package.wapproj      Packaging configuration and signing
+   └─ Images/                           Tile, splash, and store logos
 ```
 
-## How to build (requires Windows)
+---
 
-This is a native WinUI 3 app and must be built on Windows — it can't be compiled
-or run in this Linux container. Steps:
+## Data storage
 
-1. Install **Visual Studio 2022** (17.8+) with the **".NET Desktop Development"**
-   and **"Windows App SDK C# Templates"** workloads (via Visual Studio Installer →
-   enable "Windows application development").
-2. Install the **.NET 8 SDK** if not already present.
-3. Open `PdfNotebooks.sln` in Visual Studio.
-4. Set the solution platform dropdown to **x64** (or arm64 on ARM devices).
-5. Press **F5** (or Ctrl+F5) to build and run.
+All data lives in an `AppData` folder next to the executable:
 
-Alternatively from a Developer Command Prompt / PowerShell on Windows:
+```text
+PDF-Notebooks.exe
+AppData/
+├─ library.json          Notebook, section, and PDF index
+├─ settings.json         User preferences
+├─ Pdfs/
+│  ├─ 3f2a91....pdf      Imported PDF copy, named by GUID
+│  └─ 9b10cc....pdf
+└─ library.json.corrupt-YYYYMMDDHHMMSS.bak   Created only if library.json is unreadable
+```
+
+- **Copy, never link.** On import, the file bytes are copied to `Pdfs/<guid>.pdf`. After that, the original path is not stored or used again. Moving or deleting the original file does not affect your library.
+- **Sections are virtual.** No folder is created for a section. The hierarchy exists only in `library.json`.
+- **Flat storage.** Every PDF from every notebook lives in the single `Pdfs` folder.
+- **Safe saves.** `library.json` and `settings.json` are written to a `.tmp` file first and then replace the real file. A crash during save cannot corrupt the index.
+- **Corrupt index recovery.** If `library.json` cannot be parsed, the app keeps a timestamped backup copy and starts with an empty library.
+- **Delete removes files.** Deleting a PDF, section, or notebook also deletes the matching copied PDF files from `Pdfs`.
+
+---
+
+## Tech stack
+
+| Component | Choice |
+| --- | --- |
+| Language | C# (.NET 10) |
+| UI framework | WinUI 3 (Windows App SDK 1.5) |
+| Architecture pattern | MVVM helpers from CommunityToolkit.Mvvm |
+| PDF rendering | `Windows.Data.Pdf` |
+| Persistence | System.Text.Json |
+| Target OS | Windows 10 1809 (build 17763) or later |
+| Packages | Self-contained `PDF-Notebooks.Package` (x64 MSIX) |
+
+---
+
+## Getting started
+
+### Prerequisites
+
+- Windows 10 version 1809 or later
+- Visual Studio with:
+  - **.NET Desktop Development** workload
+  - **Windows application development** workload
+  - **.NET 10 SDK**
+- Windows App SDK 1.5 runtime (included in the MSIX dependencies folder for sideloading)
+
+### Build and run the app only
 
 ```powershell
-cd PdfNotebooks
+cd PDF-Notebooks
 dotnet build -p:Platform=x64
-dotnet run -p:Platform=x64 --project PdfNotebooks
+dotnet run -p:Platform=x64
 ```
 
-The first run creates `AppData\` next to the built executable
-(e.g. `PdfNotebooks\bin\x64\Debug\net8.0-windows10.0.19041.0\`) and seeds one
-starter notebook.
+The first launch creates `AppData` next to the built executable and adds one starter notebook.
 
-## Notes / things you may want to tweak
+### Build the x64 MSIX
 
-- Drag-and-drop currently supports moving a **PDF between sections** within the
-  same notebook view. Moving a whole **section between notebooks**, or a PDF
-  across notebooks, is modeled in `LibraryService.MoveSectionAsync` /
-  `MovePdfAsync` already — wiring that onto the Notebook list's drop handlers
-  (`NotebookItem_DragOver` / `NotebookItem_Drop` in `MainWindow.xaml.cs`, currently
-  stubbed) is a small follow-up if you want it.
-- Section icons are a fixed Segoe Fluent glyph right now; swapping in a custom
-  icon/color picker per section would be a natural next feature using the same
-  pattern as the notebook color tags.
-- `library.json` is written with an atomic temp-file-then-replace so a crash
-  mid-save won't corrupt your index; if a corrupt file is ever detected on load,
-  it's backed up with a timestamp instead of being silently discarded.
+Open the solution in Visual Studio:
+
+1. Open `PDF-Notebooks.sln`.
+2. Set the configuration to **Release | x64**.
+3. Select **PDF-Notebooks.Package** as the startup project.
+4. Build the solution or use **Project → Publish → Create App Packages**.
+
+Or build from Developer PowerShell:
+
+```powershell
+msbuild PDF-Notebooks.Package\PDF-Notebooks.Package.wapproj `
+  -restore -p:Configuration=Release -p:Platform=x64
+```
+
+The packaging project is configured to generate an x64 MSIX on Release builds with these settings:
+
+| Property | Value | Effect |
+| --- | --- | --- |
+| `GenerateAppxPackageOnBuild` | `true` | Creates the MSIX during build. |
+| `AppxBundle` | `Never` | Produces one `.msix` file, not a bundle. |
+| `UapAppxPackageBuildMode` | `SideloadOnly` | Includes install scripts and the test certificate. |
+
+Output folder:
+
+```text
+PDF-Notebooks.Package/AppPackages/PDF-Notebooks.Package_1.0.0.0_x64_Test/
+├─ PDF-Notebooks.Package_1.0.0.0_x64.msix
+├─ PDF-Notebooks.Package_1.0.0.0_x64.cer
+├─ Add-AppDevPackage.ps1
+├─ Install.ps1
+└─ Dependencies/x64/
+   ├─ Microsoft.WindowsAppRuntime.1.5.msix
+   └─ Microsoft.VCLibs.x64.14.00.Desktop.appx
+```
+
+---
+
+## Install a release build
+
+### Option A: Use the install script (easy)
+
+1. Download `PDF-Notebooks.Package_1.0.0.0_x64.msix`, `PDF-Notebooks.Package_1.0.0.0_x64.cer`, and the `Dependencies` folder.
+2. Keep them in the same folder layout.
+3. Run `Add-AppDevPackage.ps1` in PowerShell. It installs the certificate, the dependencies, and the app.
+
+### Option B: Install manually
+
+```powershell
+# 1. Trust the package certificate (current user)
+Import-Certificate -FilePath .\PDF-Notebooks.Package_1.0.0.0_x64.cer `
+  -CertStoreLocation Cert:\CurrentUser\TrustedPeople
+
+# 2. Install the runtime dependencies
+Add-AppxPackage .\Dependencies\x64\Microsoft.WindowsAppRuntime.1.5.msix
+Add-AppxPackage .\Dependencies\x64\Microsoft.VCLibs.x64.14.00.Desktop.appx
+
+# 3. Install the app
+Add-AppxPackage .\PDF-Notebooks.Package_1.0.0.0_x64.msix
+```
+
+> **Important:** The MSIX is signed with a self-signed test certificate (`CN=abbas`). Windows will not install it until you trust the `.cer` file. Never share the private key file (`PDF-Notebooks.Package_TemporaryKey.pfx`).
+
+To remove the app:
+
+```powershell
+Get-AppxPackage *0636563c-67f7-4eaa-a583-0e38f11d91c6* | Remove-AppxPackage
+```
+
+---
+
+## Drag and drop reference
+
+| Drag this | Drop on | Result |
+| --- | --- | --- |
+| PDF row | Section header | PDF moves to that section. The stored file stays on disk. |
+| PDF row | Notebook in the notebook list | PDF moves to the first section of that notebook. A section named **General** is created if the notebook has none. |
+| Section header | Notebook in the notebook list | Section moves to that notebook with all its PDFs. |
+| `.pdf` files from Explorer | Section header | Files are copied into storage and added to that section. |
+
+---
+
+## Keyboard and viewer controls
+
+| Control | Action |
+| --- | --- |
+| Toolbar page buttons | Go to the previous or next page |
+| Page box | Type a page number and press Enter |
+| Zoom slider | Change zoom from 50% to 250% |
+| Fit button | Fit the page to the viewer width |
+| Lists toggle | Show or hide the floating notebook and section cards |
+| Notes button | Open or close the notes pane |
+| Notes box | Type notes for the current PDF; notes save automatically |
+| Settings button | Open the settings page |
+
+---
+
+## Limitations and ideas
+
+- The library is local to each Windows user and machine. There is no cloud sync.
+- Search is a simple case-insensitive text match. It does not index the text inside PDF pages.
+- PDF text selection, highlighting, and annotations are not supported. Notes are plain text per PDF.
+- A release build uses a self-signed test certificate. For broad public distribution without a certificate step, use a trusted code-signing certificate.
+- Possible next features: export and import of the library, per-section colors, and text search inside PDFs.
+
+---
+
+## License
+
+No license file is included in this repository.

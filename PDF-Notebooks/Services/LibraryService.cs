@@ -2,9 +2,9 @@ using System;
 using System.Collections.ObjectModel;
 using System.Linq;
 using System.Threading.Tasks;
-using PdfNotebooks.Models;
+using PDF_Notebooks.Models;
 
-namespace PdfNotebooks.Services;
+namespace PDF_Notebooks.Services;
 
 /// <summary>
 /// Single source of truth for the in-memory Notebook/Section/Pdf tree.

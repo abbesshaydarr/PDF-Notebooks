@@ -1,6 +1,6 @@
 using Microsoft.UI.Xaml.Controls;
 
-namespace PdfNotebooks.Views;
+namespace PDF_Notebooks.Views;
 
 public sealed partial class RenameDialog : ContentDialog
 {

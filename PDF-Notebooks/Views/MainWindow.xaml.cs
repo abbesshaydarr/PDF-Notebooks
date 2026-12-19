@@ -7,14 +7,14 @@ using System.Threading.Tasks;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
-using PdfNotebooks.Models;
-using PdfNotebooks.Services;
+using PDF_Notebooks.Models;
+using PDF_Notebooks.Services;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Storage;
 using Windows.Storage.Pickers;
 using WinRT.Interop;
 
-namespace PdfNotebooks.Views;
+namespace PDF_Notebooks.Views;
 
 public sealed partial class MainWindow : Window
 {
@@ -38,7 +38,17 @@ public sealed partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
-        Title = "PDF Notebooks";
+        Title = "PDF-Notebooks";
+        try
+        {
+            var iconPath = System.IO.Path.Combine(AppContext.BaseDirectory, "Assets", "app.ico");
+            if (System.IO.File.Exists(iconPath))
+                AppWindow.SetIcon(iconPath);
+        }
+        catch
+        {
+            // Window icon is optional; ignore if it cannot be set.
+        }
         Viewer.PageChanged += Viewer_PageChanged;
         Viewer.ListsVisibilityChanged += (_, isOpen) =>
         {

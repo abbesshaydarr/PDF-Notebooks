@@ -4,9 +4,9 @@ using System.IO;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Threading.Tasks;
-using PdfNotebooks.Models;
+using PDF_Notebooks.Models;
 
-namespace PdfNotebooks.Services;
+namespace PDF_Notebooks.Services;
 
 /// <summary>
 /// Owns all on-disk layout for the app.
