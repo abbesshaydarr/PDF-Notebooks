@@ -41,56 +41,6 @@ PDF-Notebooks keeps all your PDFs in one place and lets you group them the way y
 
 ## Architecture
 
-```mermaid
-flowchart TB
-    subgraph Presentation["Presentation (WinUI 3)"]
-        MW[MainWindow<br/>Notebooks, Sections, PDFs, Search, Drag and drop]
-        PV[PdfViewerControl<br/>Windows.Data.Pdf renderer, zoom, notes]
-        SP[SettingsPage<br/>Preferences UI]
-        RD[RenameDialog<br/>Create and rename dialog]
-        CD[ContentDialog<br/>Delete confirmations]
-    end
-
-    subgraph Models["Models"]
-        NB[Notebook]
-        SE[Section]
-        PI[PdfItem]
-        AS[AppSettings]
-    end
-
-    subgraph Services["Services"]
-        LS[LibraryService<br/>In-memory CRUD and save after each change]
-        ST[StorageService<br/>File copy and JSON persistence]
-        SS[SettingsService<br/>Load and save settings]
-    end
-
-    subgraph Converters["Converters"]
-        CV[HexToBrush, PdfCount, FileSize, Visibility]
-    end
-
-    subgraph Storage["On-disk storage (AppData)"]
-        LJ[(library.json)]
-        SJ[(settings.json)]
-        PF[(Pdfs/<guid>.pdf)]
-    end
-
-    MW --> LS
-    MW --> PV
-    MW --> SP
-    MW --> RD
-    MW --> CD
-    MW --> Models
-    PV --> PI
-    SP --> AS
-    SP --> SS
-    LS --> ST
-    LS --> Models
-    SS --> SJ
-    ST --> LJ
-    ST --> PF
-    MW --> Converters
-```
-
 ### Layer responsibilities
 
 | Layer | Responsibility |
@@ -184,7 +134,7 @@ AppData/
   - **.NET 10 SDK**
 - Windows App SDK 1.5 runtime (included in the MSIX dependencies folder for sideloading)
 
-### Build and run the app only
+### Build and run the app
 
 ```powershell
 cd PDF-Notebooks
@@ -194,43 +144,6 @@ dotnet run -p:Platform=x64
 
 The first launch creates `AppData` next to the built executable (or in the package's `LocalState\AppData` folder for an installed MSIX) and adds one starter notebook.
 
-### Build the x64 MSIX
-
-Open the solution in Visual Studio:
-
-1. Open `PDF-Notebooks.sln`.
-2. Set the configuration to **Release | x64**.
-3. Select **PDF-Notebooks.Package** as the startup project.
-4. Build the solution or use **Project → Publish → Create App Packages**.
-
-Or build from Developer PowerShell:
-
-```powershell
-msbuild PDF-Notebooks.Package\PDF-Notebooks.Package.wapproj `
-  -restore -p:Configuration=Release -p:Platform=x64
-```
-
-The packaging project is configured to generate an x64 MSIX on Release builds with these settings:
-
-| Property | Value | Effect |
-| --- | --- | --- |
-| `GenerateAppxPackageOnBuild` | `true` | Creates the MSIX during build. |
-| `AppxBundle` | `Never` | Produces one `.msix` file, not a bundle. |
-| `UapAppxPackageBuildMode` | `SideloadOnly` | Includes install scripts and the test certificate. |
-
-Output folder:
-
-```text
-PDF-Notebooks.Package/AppPackages/PDF-Notebooks.Package_1.0.0.0_x64_Test/
-├─ PDF-Notebooks.Package_1.0.0.0_x64.msix
-├─ PDF-Notebooks.Package_1.0.0.0_x64.cer
-├─ Add-AppDevPackage.ps1
-├─ Install.ps1
-└─ Dependencies/x64/
-   ├─ Microsoft.WindowsAppRuntime.1.5.msix
-   └─ Microsoft.VCLibs.x64.14.00.Desktop.appx
-```
-
 ---
 
 ## Install a release build
@@ -239,22 +152,28 @@ PDF-Notebooks.Package/AppPackages/PDF-Notebooks.Package_1.0.0.0_x64_Test/
 
 1. Download `PDF-Notebooks.Package_1.0.0.0_x64.msix`, `PDF-Notebooks.Package_1.0.0.0_x64.cer`, and the `Dependencies` folder.
 2. Keep them in the same folder layout.
-3. Run `Add-AppDevPackage.ps1` in PowerShell. It installs the certificate, the dependencies, and the app.
+3. Run `Add-AppDevPackage.ps1` in PowerShell as Administrator. It installs the certificate, the dependencies, and the app.
 
 ### Option B: Install manually
 
-```powershell
-# 1. Trust the package certificate (current user)
-Import-Certificate -FilePath .\PDF-Notebooks.Package_1.0.0.0_x64.cer `
-  -CertStoreLocation Cert:\CurrentUser\TrustedPeople
+Run PowerShell **as Administrator** for steps 1 and 3.
 
-# 2. Install the runtime dependencies
+```powershell
+# 1. Trust the package certificate (local machine, all users)
+Import-Certificate -FilePath .\PDF-Notebooks.Package_1.0.0.0_x64.cer `
+  -CertStoreLocation Cert:\LocalMachine\TrustedPeople
+Import-Certificate -FilePath .\PDF-Notebooks.Package_1.0.0.0_x64.cer `
+  -CertStoreLocation Cert:\LocalMachine\Root
+
+# 2. Install the runtime dependencies (skip any that are already installed)
 Add-AppxPackage .\Dependencies\x64\Microsoft.WindowsAppRuntime.1.5.msix
 Add-AppxPackage .\Dependencies\x64\Microsoft.VCLibs.x64.14.00.Desktop.appx
 
 # 3. Install the app
 Add-AppxPackage .\PDF-Notebooks.Package_1.0.0.0_x64.msix
 ```
+
+> The certificate must go into the **Local Machine** stores, not Current User. The Windows deployment service runs as SYSTEM and checks the local machine trust stores. Current User stores alone give error `0x800B0109`.
 
 > **Important:** The MSIX is signed with a self-signed test certificate (`CN=abbas`). Windows will not install it until you trust the `.cer` file. Never share the private key file (`PDF-Notebooks.Package_TemporaryKey.pfx`).
 

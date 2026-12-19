@@ -42,12 +42,18 @@ public sealed partial class MainWindow : Window
         try
         {
             var iconPath = System.IO.Path.Combine(AppContext.BaseDirectory, "Assets", "app.ico");
+            if (!System.IO.File.Exists(iconPath))
+            {
+                // Packaged MSIX: the exe runs from a subfolder, and Assets sits at the package root.
+                string installedLocation = Windows.ApplicationModel.Package.Current.InstalledLocation.Path;
+                iconPath = System.IO.Path.Combine(installedLocation, "Assets", "app.ico");
+            }
             if (System.IO.File.Exists(iconPath))
                 AppWindow.SetIcon(iconPath);
         }
         catch
         {
-            // Window icon is optional; ignore if it cannot be set.
+            // Window icon is optional; ignore if it cannot be set (for example when unpackaged).
         }
         Viewer.PageChanged += Viewer_PageChanged;
         Viewer.ListsVisibilityChanged += (_, isOpen) =>
