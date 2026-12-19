@@ -147,43 +147,7 @@ The first launch creates `AppData` next to the built executable (or in the packa
 ---
 
 ## Install a release build
-
-### Option A: Use the install script (easy)
-
-1. Download `PDF-Notebooks.Package_1.0.0.0_x64.msix`, `PDF-Notebooks.Package_1.0.0.0_x64.cer`, and the `Dependencies` folder.
-2. Keep them in the same folder layout.
-3. Run `Add-AppDevPackage.ps1` in PowerShell as Administrator. It installs the certificate, the dependencies, and the app.
-
-### Option B: Install manually
-
-Run PowerShell **as Administrator** for steps 1 and 3.
-
-```powershell
-# 1. Trust the package certificate (local machine, all users)
-Import-Certificate -FilePath .\PDF-Notebooks.Package_1.0.0.0_x64.cer `
-  -CertStoreLocation Cert:\LocalMachine\TrustedPeople
-Import-Certificate -FilePath .\PDF-Notebooks.Package_1.0.0.0_x64.cer `
-  -CertStoreLocation Cert:\LocalMachine\Root
-
-# 2. Install the runtime dependencies (skip any that are already installed)
-Add-AppxPackage .\Dependencies\x64\Microsoft.WindowsAppRuntime.1.5.msix
-Add-AppxPackage .\Dependencies\x64\Microsoft.VCLibs.x64.14.00.Desktop.appx
-
-# 3. Install the app
-Add-AppxPackage .\PDF-Notebooks.Package_1.0.0.0_x64.msix
-```
-
-> The certificate must go into the **Local Machine** stores, not Current User. The Windows deployment service runs as SYSTEM and checks the local machine trust stores. Current User stores alone give error `0x800B0109`.
-
-> **Important:** The MSIX is signed with a self-signed test certificate (`CN=abbas`). Windows will not install it until you trust the `.cer` file. Never share the private key file (`PDF-Notebooks.Package_TemporaryKey.pfx`).
-
-To remove the app:
-
-```powershell
-Get-AppxPackage *0636563c-67f7-4eaa-a583-0e38f11d91c6* | Remove-AppxPackage
-```
-
----
+The guide is in Releases. The MSIX package is signed with a self-signed test certificate. To install it, you must trust the certificate first.
 
 ## Drag and drop reference
 
