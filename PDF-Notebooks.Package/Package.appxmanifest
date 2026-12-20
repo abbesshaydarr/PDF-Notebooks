@@ -9,7 +9,7 @@
   <Identity
     Name="0636563c-67f7-4eaa-a583-0e38f11d91c6"
     Publisher="CN=abbas"
-    Version="1.0.0.0" />
+    Version="1.0.0.1" />
 
   <Properties>
     <DisplayName>PDF-Notebooks</DisplayName>
