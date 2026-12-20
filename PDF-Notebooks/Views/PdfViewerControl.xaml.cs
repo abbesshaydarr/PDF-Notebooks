@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.IO;
 using System.Text.Json;
 using System.Threading.Tasks;
+using Microsoft.Graphics.Canvas;
+using Microsoft.Graphics.Canvas.UI.Xaml;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
@@ -32,13 +34,17 @@ public sealed partial class PdfViewerControl : UserControl
 {
     private PdfDocument? _document;
     private PdfItem? _currentItem;
-    private readonly List<Image> _pageImages = new();
+    private readonly List<CanvasBitmap?> _pageBitmaps = new();
     private readonly List<Canvas> _pageCanvases = new();
     private readonly List<double> _pageOffsets = new();
     private readonly List<double> _pagePointWidths = new();
     private readonly List<double> _pagePointHeights = new();
+    private readonly List<double> _pageRenderedScales = new();
     private readonly Dictionary<int, List<InkStroke>> _inkByPage = new();
     private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _notesSaveTimer;
+    private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _renderTimer;
+    private bool _scrollInProgress;
+    private bool _pageChangedPending;
     private int _currentPageIndex; // zero-based
     private int _renderVersion;
     private bool _isRenderingPages;
@@ -50,7 +56,10 @@ public sealed partial class PdfViewerControl : UserControl
     private double _inkThicknessPx = 2.5;
     private bool _isSyncingPenSize;
     private const double MaxRenderSide = 3200;
-    private const double PageRenderScale = 2.5;
+    private const double PagePadding = 20.0;
+    private const double PageSpacing = 16.0;
+    private double _contentWidth;
+    private double _contentHeight;
     private bool _isRebuilding;
     private bool _rebuildRequested;
     private InkTool _inkTool;
@@ -62,6 +71,22 @@ public sealed partial class PdfViewerControl : UserControl
     private readonly List<PencilPreset> _pencilPresets = new();
     private readonly List<ToggleButton> _pencilButtons = new();
     private bool _isSyncingInkToolbar;
+    private PathFigure? _activeFigure;
+    private readonly List<Windows.Foundation.Point> _activeDipPoints = new();
+    private int _activeEmittedSegments;
+    private bool _activeIsDot;
+    private double _activeEmaX;
+    private double _activeEmaY;
+    private bool _scrollManipulationSuppressed;
+    private ScrollingScrollMode _savedHorizontalScrollMode = ScrollingScrollMode.Auto;
+    private ScrollingScrollMode _savedVerticalScrollMode = ScrollingScrollMode.Enabled;
+    private Flyout? _pencilEditFlyout;
+    private ColorPicker? _editPencilColorPicker;
+    private Slider? _editPencilSizeSlider;
+    private PencilPreset? _editPencilPreset;
+
+    /// <summary>Weight of each new raw sample when smoothing a stroke (0 = frozen, 1 = raw).</summary>
+    private const double InkSmoothingAlpha = 0.5;
 
     public int DefaultZoomPercent { get; set; } = 100;
     public bool RememberLastPage { get; set; } = true;
@@ -80,6 +105,11 @@ public sealed partial class PdfViewerControl : UserControl
         _notesSaveTimer.Interval = TimeSpan.FromMilliseconds(500);
         _notesSaveTimer.IsRepeating = false;
         _notesSaveTimer.Tick += (_, _) => FlushNotesSave();
+
+        _renderTimer = DispatcherQueue.CreateTimer();
+        _renderTimer.Interval = TimeSpan.FromMilliseconds(50);
+        _renderTimer.IsRepeating = false;
+        _renderTimer.Tick += async (_, _) => await RunScheduledPageRenderAsync();
 
         LoadPencilPresets();
         BuildPencilButtons();
@@ -114,7 +144,10 @@ public sealed partial class PdfViewerControl : UserControl
 
     public async Task LoadAsync(PdfItem item, string fullPath)
     {
+        FinishInkStroke();
         FlushNotesSave();
+        _renderTimer.Stop();
+        _scrollInProgress = false;
         InkToolbarToggleButton.IsEnabled = false;
         SetInkToolbarVisible(false);
 
@@ -124,12 +157,7 @@ public sealed partial class PdfViewerControl : UserControl
         LoadingRing.IsActive = true;
         EmptyState.Visibility = Visibility.Collapsed;
         PageScrollViewer.Visibility = Visibility.Visible;
-        PagesPanel.Children.Clear();
-        _pageImages.Clear();
-        _pageCanvases.Clear();
-        _pageOffsets.Clear();
-        _pagePointWidths.Clear();
-        _pagePointHeights.Clear();
+        ClearPageSurface();
         _inkByPage.Clear();
         SetNavigationEnabled(false);
         LoadNotesForItem(item);
@@ -176,7 +204,10 @@ public sealed partial class PdfViewerControl : UserControl
 
     public void Clear()
     {
+        FinishInkStroke();
         FlushNotesSave();
+        _renderTimer.Stop();
+        _scrollInProgress = false;
         _renderVersion++;
         _document = null;
         _currentItem = null;
@@ -191,12 +222,7 @@ public sealed partial class PdfViewerControl : UserControl
         PageTotalText.Text = "of 0";
         SetNavigationEnabled(false);
         LoadNotesForItem(null);
-        PagesPanel.Children.Clear();
-        _pageImages.Clear();
-        _pageCanvases.Clear();
-        _pageOffsets.Clear();
-        _pagePointWidths.Clear();
-        _pagePointHeights.Clear();
+        ClearPageSurface();
         _inkByPage.Clear();
         InkToolbarToggleButton.IsEnabled = false;
         SetInkToolbarVisible(false);
@@ -304,9 +330,9 @@ public sealed partial class PdfViewerControl : UserControl
         // Keep the reader on the same part of the same page after zoom.
         int anchorIndex = Math.Clamp(_currentPageIndex, 0, pageCount - 1);
         double anchorFraction = 0;
-        if (anchorIndex < _pageOffsets.Count && anchorIndex < _pageImages.Count)
+        if (anchorIndex < _pageOffsets.Count && anchorIndex < _pagePointHeights.Count)
         {
-            double anchorHeight = _pageImages[anchorIndex].Height;
+            double anchorHeight = PageDisplayHeight(anchorIndex);
             if (anchorHeight > 0)
             {
                 anchorFraction = Math.Clamp(
@@ -315,31 +341,17 @@ public sealed partial class PdfViewerControl : UserControl
         }
 
         _currentPageIndex = Math.Clamp(_currentPageIndex, 0, pageCount - 1);
-        PagesPanel.Children.Clear();
-        _pageImages.Clear();
-        _pageCanvases.Clear();
-        _pageOffsets.Clear();
-        _pagePointWidths.Clear();
-        _pagePointHeights.Clear();
+        ClearPageSurface();
 
         double pageOffset = 0;
         for (int i = 0; i < pageCount; i++)
         {
             using PdfPage page = _document.GetPage((uint)i);
-            double pageWidth = page.Size.Width * _zoom;
-            double pageHeight = page.Size.Height * _zoom;
 
-            var image = new Image
-            {
-                Width = pageWidth,
-                Height = pageHeight,
-                Stretch = Stretch.Fill
-            };
-
+            // Pages are drawn on the Win2D canvas. Only the ink overlay is a
+            // XAML element, one transparent Canvas for each page.
             var canvas = new InkSurface
             {
-                Width = pageWidth,
-                Height = pageHeight,
                 Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
                 IsHitTestVisible = false
             };
@@ -349,25 +361,18 @@ public sealed partial class PdfViewerControl : UserControl
             canvas.PointerCanceled += PageCanvas_PointerCanceled;
             canvas.PointerCaptureLost += PageCanvas_PointerCaptureLost;
 
-            var host = new Grid
-            {
-                Width = pageWidth,
-                Height = pageHeight,
-                HorizontalAlignment = HorizontalAlignment.Center,
-                Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent)
-            };
-            host.Children.Add(image);
-            host.Children.Add(canvas);
-
             _pageOffsets.Add(pageOffset);
             _pagePointWidths.Add(page.Size.Width);
             _pagePointHeights.Add(page.Size.Height);
-            _pageImages.Add(image);
             _pageCanvases.Add(canvas);
-            PagesPanel.Children.Add(host);
-            pageOffset += pageHeight + PagesPanel.Spacing;
+            _pageBitmaps.Add(null);
+            _pageRenderedScales.Add(0);
+            InkOverlay.Children.Add(canvas);
+            pageOffset += page.Size.Height * _zoom + PageSpacing;
         }
 
+        UpdatePageSurfaceLayout();
+        PageCanvas.Invalidate();
         RedrawAllInk();
         UpdateInkHitTest();
 
@@ -375,11 +380,90 @@ public sealed partial class PdfViewerControl : UserControl
         PagesPanel.UpdateLayout();
         PageScrollViewer.UpdateLayout();
 
-        double targetOffset = _pageOffsets[anchorIndex] + anchorFraction * _pageImages[anchorIndex].Height;
-        PageScrollViewer.ChangeView(null, targetOffset, null, true);
+        double targetOffset = _pageOffsets[anchorIndex] + anchorFraction * PageDisplayHeight(anchorIndex);
+        ScrollToVerticalOffset(targetOffset);
 
         UpdatePageIndicator();
-        await RenderVisiblePagesAsync();
+        await RunScheduledPageRenderAsync();
+    }
+
+    private double PageDisplayWidth(int index) => _pagePointWidths[index] * _zoom;
+
+    private double PageDisplayHeight(int index) => _pagePointHeights[index] * _zoom;
+
+    private double PageLeft(int index) => Math.Max(0, (_contentWidth - PageDisplayWidth(index)) / 2.0);
+
+    private double PageTop(int index) => PagePadding + _pageOffsets[index];
+
+    private void ClearPageSurface()
+    {
+        foreach (var bitmap in _pageBitmaps)
+            bitmap?.Dispose();
+
+        _pageBitmaps.Clear();
+        InkOverlay.Children.Clear();
+        _pageCanvases.Clear();
+        _pageOffsets.Clear();
+        _pagePointWidths.Clear();
+        _pagePointHeights.Clear();
+        _pageRenderedScales.Clear();
+        _contentWidth = 0;
+        _contentHeight = 0;
+        PagesPanel.Width = 0;
+        PagesPanel.Height = 0;
+        PageCanvas.Width = 0;
+        PageCanvas.Height = 0;
+        InkOverlay.Width = 0;
+        InkOverlay.Height = 0;
+    }
+
+    private void UpdatePageSurfaceLayout()
+    {
+        double maxWidth = 0;
+        for (int i = 0; i < _pageOffsets.Count; i++)
+            maxWidth = Math.Max(maxWidth, PageDisplayWidth(i));
+
+        _contentWidth = maxWidth + PagePadding * 2;
+        _contentHeight = PagePadding * 2;
+        if (_pageOffsets.Count > 0)
+            _contentHeight += _pageOffsets[^1] + PageDisplayHeight(_pageOffsets.Count - 1);
+
+        PagesPanel.Width = _contentWidth;
+        PagesPanel.Height = _contentHeight;
+        PageCanvas.Width = _contentWidth;
+        PageCanvas.Height = _contentHeight;
+        InkOverlay.Width = _contentWidth;
+        InkOverlay.Height = _contentHeight;
+
+        for (int i = 0; i < _pageCanvases.Count; i++)
+        {
+            var canvas = _pageCanvases[i];
+            canvas.Width = PageDisplayWidth(i);
+            canvas.Height = PageDisplayHeight(i);
+            Canvas.SetLeft(canvas, PageLeft(i));
+            Canvas.SetTop(canvas, PageTop(i));
+        }
+    }
+
+    private void PageCanvas_RegionsInvalidated(CanvasVirtualControl sender, CanvasRegionsInvalidatedEventArgs args)
+    {
+        if (_pageOffsets.Count == 0) return;
+
+        foreach (var region in args.InvalidatedRegions)
+        {
+            using var ds = sender.CreateDrawingSession(region);
+            for (int i = 0; i < _pageOffsets.Count; i++)
+            {
+                double top = PageTop(i);
+                double height = PageDisplayHeight(i);
+                if (top + height < region.Top || top > region.Bottom) continue;
+
+                CanvasBitmap? bitmap = i < _pageBitmaps.Count ? _pageBitmaps[i] : null;
+                if (bitmap is null) continue;
+
+                ds.DrawImage(bitmap, new Windows.Foundation.Rect(PageLeft(i), top, PageDisplayWidth(i), height));
+            }
+        }
     }
 
     private void UpdateToolbarPageDisplay(int pageCount)
@@ -396,7 +480,7 @@ public sealed partial class PdfViewerControl : UserControl
         int targetIndex = Math.Clamp(oneBasedPage - 1, 0, (int)_document.PageCount - 1);
         _currentPageIndex = targetIndex;
         UpdateToolbarPageDisplay((int)_document.PageCount);
-        PageScrollViewer.ChangeView(null, _pageOffsets[targetIndex], null, false);
+        PageScrollViewer.ScrollTo(PageScrollViewer.HorizontalOffset, _pageOffsets[targetIndex]);
         PageChanged?.Invoke(this, _currentPageIndex + 1);
     }
 
@@ -508,21 +592,60 @@ public sealed partial class PdfViewerControl : UserControl
         var ctrlState = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control);
         if (!ctrlState.HasFlag(CoreVirtualKeyStates.Down)) return;
 
-        int delta = e.GetCurrentPoint(PageScrollViewer).Properties.MouseWheelDelta;
-        double step = delta > 0 ? 10 : -10;
-        ZoomSlider.Value = Math.Clamp(ZoomSlider.Value + step, ZoomSlider.Minimum, ZoomSlider.Maximum);
+        int zoomDelta = e.GetCurrentPoint(PageScrollViewer).Properties.MouseWheelDelta;
+        double zoomStep = zoomDelta > 0 ? 10 : -10;
+        ZoomSlider.Value = Math.Clamp(ZoomSlider.Value + zoomStep, ZoomSlider.Minimum, ZoomSlider.Maximum);
         e.Handled = true;
     }
 
-    private async void PageScrollViewer_ViewChanged(object sender, ScrollViewerViewChangedEventArgs e)
+    private void ScrollToVerticalOffset(double offset)
+    {
+        PageScrollViewer.ScrollTo(
+            PageScrollViewer.HorizontalOffset,
+            offset,
+            new ScrollingScrollOptions(ScrollingAnimationMode.Disabled));
+    }
+
+    private void PageScrollViewer_ViewChanged(ScrollView sender, object args)
     {
         UpdatePageIndicator();
-        await RenderVisiblePagesAsync();
+
+        // Rendering page bitmaps while the view is moving makes scrolling stutter.
+        // Every view change restarts the timer, so pages render after scrolling stops.
+        _scrollInProgress = true;
+        _renderTimer.Stop();
+        _renderTimer.Start();
+    }
+
+    private async Task RunScheduledPageRenderAsync()
+    {
+        _renderTimer.Stop();
+        _scrollInProgress = false;
+
+        if (_pageChangedPending)
+        {
+            _pageChangedPending = false;
+            PageChanged?.Invoke(this, _currentPageIndex + 1);
+        }
+
+        try
+        {
+            await RenderVisiblePagesAsync();
+        }
+        catch
+        {
+            // A failed page render must not break scrolling.
+        }
     }
 
     private async Task RenderVisiblePagesAsync()
     {
-        if (_document is null || _pageImages.Count == 0) return;
+        if (_document is null || _pageOffsets.Count == 0) return;
+        if (_scrollInProgress)
+        {
+            _renderRequested = true;
+            return;
+        }
         if (_isRenderingPages)
         {
             _renderRequested = true;
@@ -537,31 +660,41 @@ public sealed partial class PdfViewerControl : UserControl
                 _renderRequested = false;
                 int renderVersion = _renderVersion;
 
+                // Render page bitmaps at the size they are shown on screen. A bitmap
+                // that is much larger than its on-screen box is scaled down by the GPU
+                // every frame, and that makes scrolling stutter.
+                double displayScale = XamlRoot?.RasterizationScale ?? 1.0;
+                double renderScale = Math.Max(0.25, _zoom * displayScale);
+
                 while (renderVersion == _renderVersion && _document is not null)
                 {
                     (int firstVisible, int lastVisible) = GetVisiblePageRange();
                     int firstCached = Math.Max(0, firstVisible - 1);
-                    int lastCached = Math.Min(_pageImages.Count - 1, lastVisible + 1);
+                    int lastCached = Math.Min(_pageOffsets.Count - 1, lastVisible + 1);
 
-                    for (int i = 0; i < _pageImages.Count; i++)
+                    for (int i = 0; i < _pageBitmaps.Count; i++)
                     {
                         if (i < firstCached || i > lastCached)
-                            _pageImages[i].Source = null;
+                        {
+                            _pageBitmaps[i]?.Dispose();
+                            _pageBitmaps[i] = null;
+                            _pageRenderedScales[i] = 0;
+                        }
                     }
 
-                    int pageIndex = FindUnrenderedPage(firstVisible, lastVisible);
+                    int pageIndex = FindUnrenderedPage(firstVisible, lastVisible, renderScale);
                     if (pageIndex < 0 && firstCached < firstVisible)
-                        pageIndex = FindUnrenderedPage(firstCached, firstVisible - 1);
+                        pageIndex = FindUnrenderedPage(firstCached, firstVisible - 1, renderScale);
                     if (pageIndex < 0 && lastVisible < lastCached)
-                        pageIndex = FindUnrenderedPage(lastVisible + 1, lastCached);
+                        pageIndex = FindUnrenderedPage(lastVisible + 1, lastCached, renderScale);
                     if (pageIndex < 0) break;
 
                     using PdfPage page = _document.GetPage((uint)pageIndex);
 
                     // Cap the bitmap size. A big page at high zoom can ask for a bitmap
                     // so large that memory runs out, and the page goes black.
-                    double pixelWidth = Math.Max(1, page.Size.Width * PageRenderScale);
-                    double pixelHeight = Math.Max(1, page.Size.Height * PageRenderScale);
+                    double pixelWidth = Math.Max(1, page.Size.Width * renderScale);
+                    double pixelHeight = Math.Max(1, page.Size.Height * renderScale);
                     double longestSide = Math.Max(pixelWidth, pixelHeight);
                     if (longestSide > MaxRenderSide)
                     {
@@ -580,18 +713,34 @@ public sealed partial class PdfViewerControl : UserControl
                     await page.RenderToStreamAsync(stream, options);
                     if (renderVersion != _renderVersion) break;
 
-                    var bitmap = new BitmapImage();
-                    await bitmap.SetSourceAsync(stream);
-                    if (renderVersion != _renderVersion) break;
-                    _pageImages[pageIndex].Source = bitmap;
+                    stream.Seek(0);
+                    var bitmap = await CanvasBitmap.LoadAsync(PageCanvas, stream);
+                    if (renderVersion != _renderVersion)
+                    {
+                        bitmap.Dispose();
+                        break;
+                    }
+
+                    _pageBitmaps[pageIndex]?.Dispose();
+                    _pageBitmaps[pageIndex] = bitmap;
+                    _pageRenderedScales[pageIndex] = renderScale;
+                    PageCanvas.Invalidate();
+
+                    // Stop rendering more pages when the user starts scrolling.
+                    // The settled scroll event asks for the remaining pages.
+                    if (_scrollInProgress)
+                    {
+                        _renderRequested = true;
+                        break;
+                    }
                 }
             }
-            while (_renderRequested);
+            while (_renderRequested && !_scrollInProgress);
         }
         finally
         {
             _isRenderingPages = false;
-            if (_document is not null && _pageImages.Count > 0)
+            if (_document is not null && _pageOffsets.Count > 0)
                 LoadingRing.IsActive = false;
         }
     }
@@ -600,11 +749,11 @@ public sealed partial class PdfViewerControl : UserControl
     {
         double viewportTop = PageScrollViewer.VerticalOffset;
         double viewportBottom = viewportTop + PageScrollViewer.ViewportHeight;
-        int first = _pageImages.Count - 1;
+        int first = _pageOffsets.Count - 1;
 
-        for (int i = 0; i < _pageImages.Count; i++)
+        for (int i = 0; i < _pageOffsets.Count; i++)
         {
-            if (_pageOffsets[i] + _pageImages[i].Height >= viewportTop)
+            if (_pageOffsets[i] + PageDisplayHeight(i) >= viewportTop)
             {
                 first = i;
                 break;
@@ -612,17 +761,22 @@ public sealed partial class PdfViewerControl : UserControl
         }
 
         int last = first;
-        for (int i = first + 1; i < _pageImages.Count && _pageOffsets[i] <= viewportBottom; i++)
+        for (int i = first + 1; i < _pageOffsets.Count && _pageOffsets[i] <= viewportBottom; i++)
             last = i;
 
         return (first, last);
     }
 
-    private int FindUnrenderedPage(int first, int last)
+    private int FindUnrenderedPage(int first, int last, double renderScale)
     {
         for (int i = first; i <= last; i++)
         {
-            if (_pageImages[i].Source is null)
+            if (_pageBitmaps[i] is null)
+                return i;
+
+            // A zoom step changes the on-screen size, so render the page again
+            // when the stored bitmap is off by more than 10%.
+            if (Math.Abs(_pageRenderedScales[i] - renderScale) > renderScale * 0.1)
                 return i;
         }
 
@@ -644,7 +798,13 @@ public sealed partial class PdfViewerControl : UserControl
         if (visiblePageIndex == _currentPageIndex) return;
         _currentPageIndex = visiblePageIndex;
         UpdateToolbarPageDisplay((int)_document.PageCount);
-        PageChanged?.Invoke(this, _currentPageIndex + 1);
+
+        // During a scroll, save the last page once the scroll stops, not on
+        // every page the view passes.
+        if (_scrollInProgress)
+            _pageChangedPending = true;
+        else
+            PageChanged?.Invoke(this, _currentPageIndex + 1);
     }
 
     private void ZoomSlider_ValueChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
@@ -653,19 +813,23 @@ public sealed partial class PdfViewerControl : UserControl
         if (ZoomText != null)
             ZoomText.Text = $"{(int)e.NewValue}%";
 
-        // The page bitmaps keep their size. A zoom step only resizes the page
-        // boxes and moves the scroll position, so the change is instant.
+        // A zoom step resizes the page boxes and moves the scroll position at
+        // once. The page bitmaps are rendered again at the new size after the
+        // zoom stops (see ApplyZoomLayout).
         ApplyZoomLayout();
     }
 
     private void ApplyZoomLayout()
     {
-        if (_document is null || _pageImages.Count == 0 || _pagePointHeights.Count != _pageImages.Count)
+        if (_document is null || _pageOffsets.Count == 0 || _pagePointHeights.Count != _pageOffsets.Count)
             return;
 
-        int anchorIndex = Math.Clamp(_currentPageIndex, 0, _pageImages.Count - 1);
+        // A live stroke is anchored to the old page size; end it before resizing.
+        FinishInkStroke();
+
+        int anchorIndex = Math.Clamp(_currentPageIndex, 0, _pageOffsets.Count - 1);
         double anchorFraction = 0;
-        double oldHeight = _pageImages[anchorIndex].Height;
+        double oldHeight = PageDisplayHeight(anchorIndex);
         if (oldHeight > 0)
         {
             anchorFraction = Math.Clamp(
@@ -673,33 +837,28 @@ public sealed partial class PdfViewerControl : UserControl
         }
 
         double offset = 0;
-        for (int i = 0; i < _pageImages.Count; i++)
+        for (int i = 0; i < _pageOffsets.Count; i++)
         {
-            double width = _pagePointWidths[i] * _zoom;
-            double height = _pagePointHeights[i] * _zoom;
-
-            _pageImages[i].Width = width;
-            _pageImages[i].Height = height;
-            _pageCanvases[i].Width = width;
-            _pageCanvases[i].Height = height;
-            if (PagesPanel.Children[i] is FrameworkElement host)
-            {
-                host.Width = width;
-                host.Height = height;
-            }
-
             _pageOffsets[i] = offset;
-            offset += height + PagesPanel.Spacing;
+            offset += _pagePointHeights[i] * _zoom + PageSpacing;
         }
 
+        UpdatePageSurfaceLayout();
+        PageCanvas.Invalidate();
         RedrawAllInk();
         UpdateInkHitTest();
         PagesPanel.UpdateLayout();
         PageScrollViewer.UpdateLayout();
 
-        double newHeight = _pageImages[anchorIndex].Height;
-        PageScrollViewer.ChangeView(null, _pageOffsets[anchorIndex] + anchorFraction * newHeight, null, true);
+        double newHeight = PageDisplayHeight(anchorIndex);
+        ScrollToVerticalOffset(_pageOffsets[anchorIndex] + anchorFraction * newHeight);
         UpdatePageIndicator();
+
+        // Render the visible pages again at the new on-screen size, once the
+        // zoom slider or wheel has stopped moving.
+        _renderTimer.Stop();
+        if (!_scrollInProgress)
+            _renderTimer.Start();
     }
 
     // ---------- Pencil and eraser annotation ----------
@@ -795,6 +954,7 @@ public sealed partial class PdfViewerControl : UserControl
             ToolTipService.SetToolTip(button, PencilTooltip(preset));
             AutomationProperties.SetName(button, PencilTooltip(preset));
             button.Click += PencilButton_Click;
+            button.RightTapped += PencilButton_RightTapped;
 
             PencilsPanel.Children.Add(button);
             _pencilButtons.Add(button);
@@ -802,7 +962,7 @@ public sealed partial class PdfViewerControl : UserControl
     }
 
     private static string PencilTooltip(PencilPreset preset) =>
-        $"Pencil {preset.Color}, {preset.Thickness:0.#} px";
+        $"Pencil {preset.Color}, {preset.Thickness:0.#} px. Right-click to edit or delete.";
 
     private void AddPencilButton_Click(object sender, RoutedEventArgs e)
     {
@@ -841,6 +1001,135 @@ public sealed partial class PdfViewerControl : UserControl
 
         if (sender is Button button)
             button.Flyout?.Hide();
+    }
+
+    // ---------- Right-click pencil editing ----------
+
+    private void PencilButton_RightTapped(object sender, RightTappedRoutedEventArgs e)
+    {
+        if (sender is not ToggleButton button || button.Tag is not PencilPreset preset) return;
+
+        OpenPencilEditor(button, preset);
+        e.Handled = true;
+    }
+
+    private void OpenPencilEditor(ToggleButton button, PencilPreset preset)
+    {
+        EnsurePencilEditFlyout();
+        if (_pencilEditFlyout is null || _editPencilColorPicker is null || _editPencilSizeSlider is null) return;
+
+        _editPencilPreset = preset;
+        _editPencilColorPicker.Color = ColorFromHex(preset.Color);
+        _editPencilSizeSlider.Value = Math.Clamp(preset.Thickness, 1, 12);
+
+        _pencilEditFlyout.ShowAt(button);
+    }
+
+    private void EnsurePencilEditFlyout()
+    {
+        if (_pencilEditFlyout is not null) return;
+
+        _editPencilColorPicker = new ColorPicker
+        {
+            IsAlphaEnabled = false,
+            ColorSpectrumShape = ColorSpectrumShape.Box,
+            IsColorSliderVisible = true,
+            IsColorChannelTextInputVisible = true,
+            IsHexInputVisible = true
+        };
+
+        _editPencilSizeSlider = new Slider
+        {
+            Minimum = 1,
+            Maximum = 12,
+            StepFrequency = 0.5
+        };
+
+        var deleteButton = new Button { Content = "Delete" };
+        deleteButton.Click += PencilEditDeleteButton_Click;
+
+        var saveButton = new Button { Content = "Save" };
+        if (Application.Current.Resources.TryGetValue("AccentButtonStyle", out object? accentStyle)
+            && accentStyle is Style accent)
+        {
+            saveButton.Style = accent;
+        }
+        saveButton.Click += PencilEditSaveButton_Click;
+
+        var buttonsRow = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 8,
+            HorizontalAlignment = HorizontalAlignment.Right
+        };
+        buttonsRow.Children.Add(deleteButton);
+        buttonsRow.Children.Add(saveButton);
+
+        var panel = new StackPanel { Spacing = 10, Width = 280 };
+        panel.Children.Add(new TextBlock { Text = "Edit pencil", FontWeight = SemiBoldWeight });
+        panel.Children.Add(new TextBlock { Text = "Pencil color", FontWeight = SemiBoldWeight });
+        panel.Children.Add(_editPencilColorPicker);
+        panel.Children.Add(new TextBlock { Text = "Pencil size", FontWeight = SemiBoldWeight });
+        panel.Children.Add(_editPencilSizeSlider);
+        panel.Children.Add(buttonsRow);
+
+        _pencilEditFlyout = new Flyout { Content = panel, Placement = FlyoutPlacementMode.Top };
+    }
+
+    private static Windows.UI.Text.FontWeight SemiBoldWeight => new() { Weight = 600 };
+
+    private void PencilEditSaveButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_editPencilPreset is null || _editPencilColorPicker is null || _editPencilSizeSlider is null) return;
+
+        Windows.UI.Color color = _editPencilColorPicker.Color;
+        _editPencilPreset.Color = $"#{color.R:X2}{color.G:X2}{color.B:X2}";
+        _editPencilPreset.Thickness = Math.Clamp(_editPencilSizeSlider.Value, 1, 12);
+
+        PencilPreset? selected = GetSelectedPencilPreset();
+        BuildPencilButtons();
+        RestorePencilSelection(selected);
+        SavePencilPresets();
+        RefreshInkTool();
+
+        _pencilEditFlyout?.Hide();
+    }
+
+    private void PencilEditDeleteButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_editPencilPreset is null) return;
+
+        PencilPreset preset = _editPencilPreset;
+        PencilPreset? selected = GetSelectedPencilPreset();
+        if (ReferenceEquals(selected, preset))
+            selected = null;
+
+        _pencilPresets.Remove(preset);
+        BuildPencilButtons();
+        RestorePencilSelection(selected);
+        SavePencilPresets();
+        RefreshInkTool();
+
+        _pencilEditFlyout?.Hide();
+    }
+
+    private PencilPreset? GetSelectedPencilPreset()
+    {
+        foreach (var pencil in _pencilButtons)
+        {
+            if (pencil.IsChecked == true && pencil.Tag is PencilPreset preset)
+                return preset;
+        }
+
+        return null;
+    }
+
+    private void RestorePencilSelection(PencilPreset? selected)
+    {
+        if (selected is null) return;
+
+        foreach (var pencil in _pencilButtons)
+            pencil.IsChecked = ReferenceEquals(pencil.Tag, selected);
     }
 
     private void PenSizeSlider_ValueChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
@@ -922,6 +1211,12 @@ public sealed partial class PdfViewerControl : UserControl
         int pageIndex = _pageCanvases.IndexOf(canvas);
         if (pageIndex < 0) return;
 
+        // Pen and touch drags are normally claimed by the ScrollViewer for
+        // panning, which cancels the stroke after a few pixels. Disable
+        // scrolling for the gesture so the ink canvas keeps the pointer.
+        if (e.Pointer.PointerDeviceType is Microsoft.UI.Input.PointerDeviceType.Pen or Microsoft.UI.Input.PointerDeviceType.Touch)
+            SuppressScrollManipulation();
+
         _activeCanvas = canvas;
         _activePageIndex = pageIndex;
         canvas.CapturePointer(e.Pointer);
@@ -951,7 +1246,7 @@ public sealed partial class PdfViewerControl : UserControl
 
         _activeStroke = stroke;
         _activePath = AddStrokePath(canvas, stroke);
-        UpdateStrokePath(_activePath, stroke, width, height);
+        BeginLiveStroke(pointerPoint.Position);
         e.Handled = true;
     }
 
@@ -977,19 +1272,30 @@ public sealed partial class PdfViewerControl : UserControl
         foreach (var intermediate in e.GetIntermediatePoints(canvas))
         {
             if (IsNewInkPoint(_activeStroke, intermediate.Position, width, height))
-                AddPoint(_activeStroke, intermediate.Position, width, height);
+                AddSmoothedInkPoint(intermediate.Position, width, height);
         }
 
         if (IsNewInkPoint(_activeStroke, position, width, height))
-            AddPoint(_activeStroke, position, width, height);
+            AddSmoothedInkPoint(position, width, height);
 
-        UpdateStrokePath(_activePath, _activeStroke, width, height);
         e.Handled = true;
     }
 
     private void PageCanvas_PointerReleased(object sender, PointerRoutedEventArgs e)
     {
         if (sender is not Canvas canvas || !ReferenceEquals(canvas, _activeCanvas)) return;
+
+        // Smoothing makes the stored points trail the pen slightly. Add the
+        // exact release position so the stroke ends where the pen was lifted.
+        if (_inkTool == InkTool.Pencil && _activeStroke is not null)
+        {
+            double width = Math.Max(1, canvas.ActualWidth);
+            double height = Math.Max(1, canvas.ActualHeight);
+            var releasePoint = e.GetCurrentPoint(canvas).Position;
+            if (IsNewInkPoint(_activeStroke, releasePoint, width, height))
+                AddFinalInkPoint(releasePoint, width, height);
+        }
+
         canvas.ReleasePointerCapture(e.Pointer);
         FinishInkStroke();
         e.Handled = true;
@@ -1002,12 +1308,50 @@ public sealed partial class PdfViewerControl : UserControl
     private void FinishInkStroke()
     {
         if (_activeStroke is not null)
+        {
+            // Rebuild once from the stored points so the finished geometry
+            // exactly matches what a page redraw produces later.
+            if (_activePath is not null && _activeCanvas is not null)
+            {
+                UpdateStrokePath(_activePath, _activeStroke,
+                    InkCanvasWidth(_activeCanvas), InkCanvasHeight(_activeCanvas));
+            }
             SaveInk();
+        }
 
         _activeStroke = null;
         _activePath = null;
+        _activeFigure = null;
+        _activeDipPoints.Clear();
+        _activeEmittedSegments = 0;
+        _activeIsDot = false;
         _activeCanvas = null;
         _activePageIndex = -1;
+        RestoreScrollManipulation();
+    }
+
+    /// <summary>
+    /// Turns off ScrollViewer panning while a pen or touch stroke is active, so
+    /// direct manipulation cannot steal the pointer mid-stroke.
+    /// </summary>
+    private void SuppressScrollManipulation()
+    {
+        if (_scrollManipulationSuppressed) return;
+
+        _scrollManipulationSuppressed = true;
+        _savedHorizontalScrollMode = PageScrollViewer.HorizontalScrollMode;
+        _savedVerticalScrollMode = PageScrollViewer.VerticalScrollMode;
+        PageScrollViewer.HorizontalScrollMode = ScrollingScrollMode.Disabled;
+        PageScrollViewer.VerticalScrollMode = ScrollingScrollMode.Disabled;
+    }
+
+    private void RestoreScrollManipulation()
+    {
+        if (!_scrollManipulationSuppressed) return;
+
+        _scrollManipulationSuppressed = false;
+        PageScrollViewer.HorizontalScrollMode = _savedHorizontalScrollMode;
+        PageScrollViewer.VerticalScrollMode = _savedVerticalScrollMode;
     }
 
     private static bool IsNewInkPoint(InkStroke stroke, Windows.Foundation.Point position, double width, double height)
@@ -1026,7 +1370,114 @@ public sealed partial class PdfViewerControl : UserControl
         stroke.Y.Add(Math.Clamp(position.Y / height, 0, 1));
     }
 
-    private static SolidColorBrush BrushFromHex(string hex)
+    /// <summary>
+    /// Smooths one raw sample with an exponential average and appends it to the
+    /// active stroke. The smoothed point is what gets stored, so the live line
+    /// and the saved/redrawn line are always identical.
+    /// </summary>
+    private void AddSmoothedInkPoint(Windows.Foundation.Point raw, double width, double height)
+    {
+        if (_activeStroke is null) return;
+
+        _activeEmaX += (raw.X - _activeEmaX) * InkSmoothingAlpha;
+        _activeEmaY += (raw.Y - _activeEmaY) * InkSmoothingAlpha;
+
+        var smoothed = new Windows.Foundation.Point(
+            Math.Clamp(_activeEmaX, 0, width),
+            Math.Clamp(_activeEmaY, 0, height));
+
+        AddPoint(_activeStroke, smoothed, width, height);
+        AppendLivePoint(smoothed);
+    }
+
+    /// <summary>Stores the exact release position without smoothing, so the stroke ends at the pen tip.</summary>
+    private void AddFinalInkPoint(Windows.Foundation.Point raw, double width, double height)
+    {
+        if (_activeStroke is null) return;
+
+        var final = new Windows.Foundation.Point(
+            Math.Clamp(raw.X, 0, width),
+            Math.Clamp(raw.Y, 0, height));
+
+        AddPoint(_activeStroke, final, width, height);
+        AppendLivePoint(final);
+    }
+
+    /// <summary>Prepares the live path for streaming: one figure whose segments grow as points arrive.</summary>
+    private void BeginLiveStroke(Windows.Foundation.Point start)
+    {
+        if (_activePath is null) return;
+
+        _activeDipPoints.Clear();
+        _activeDipPoints.Add(start);
+        _activeEmittedSegments = 0;
+        _activeIsDot = true;
+        _activeEmaX = start.X;
+        _activeEmaY = start.Y;
+
+        var figure = new PathFigure { StartPoint = start, IsClosed = false, IsFilled = false };
+        // A one-point stroke is a dot; draw it immediately so pen taps show up.
+        figure.Segments.Add(new LineSegment
+        {
+            Point = new Windows.Foundation.Point(start.X + 0.1, start.Y)
+        });
+        _activeFigure = figure;
+
+        var geometry = new PathGeometry();
+        geometry.Figures.Add(figure);
+        _activePath.Data = geometry;
+    }
+
+    /// <summary>
+    /// Appends one smoothed point and emits the Catmull-Rom segments that become
+    /// final when it arrives. This keeps live drawing O(1) per pointer event,
+    /// so long strokes never lag behind the pen.
+    /// </summary>
+    private void AppendLivePoint(Windows.Foundation.Point point)
+    {
+        if (_activeFigure is null) return;
+
+        _activeDipPoints.Add(point);
+
+        // A segment needs the point after its end to compute its control
+        // points, so the visible tip trails the pen by one sample.
+        int emittable = _activeDipPoints.Count - 2;
+        while (_activeEmittedSegments < emittable)
+        {
+            if (_activeIsDot)
+            {
+                _activeFigure.Segments.Clear();
+                _activeIsDot = false;
+            }
+
+            int i = _activeEmittedSegments;
+            var p0 = i == 0 ? _activeDipPoints[0] : _activeDipPoints[i - 1];
+            _activeFigure.Segments.Add(CreateCatmullRomSegment(
+                p0, _activeDipPoints[i], _activeDipPoints[i + 1], _activeDipPoints[i + 2]));
+            _activeEmittedSegments++;
+        }
+    }
+
+    /// <summary>One cubic Bezier segment of the Catmull-Rom spline through the sample points.</summary>
+    private static BezierSegment CreateCatmullRomSegment(
+        Windows.Foundation.Point p0,
+        Windows.Foundation.Point p1,
+        Windows.Foundation.Point p2,
+        Windows.Foundation.Point p3)
+    {
+        return new BezierSegment
+        {
+            Point1 = new Windows.Foundation.Point(
+                p1.X + (p2.X - p0.X) / 6.0,
+                p1.Y + (p2.Y - p0.Y) / 6.0),
+            Point2 = new Windows.Foundation.Point(
+                p2.X - (p3.X - p1.X) / 6.0,
+                p2.Y - (p3.Y - p1.Y) / 6.0),
+            Point3 = p2
+        };
+    }
+
+    private static Windows.UI.Color ColorFromHex(string hex)
     {
         string value = hex.TrimStart('#');
         if (value.Length == 6
@@ -1034,11 +1485,13 @@ public sealed partial class PdfViewerControl : UserControl
             && byte.TryParse(value.Substring(2, 2), System.Globalization.NumberStyles.HexNumber, null, out byte g)
             && byte.TryParse(value.Substring(4, 2), System.Globalization.NumberStyles.HexNumber, null, out byte b))
         {
-            return new SolidColorBrush(Microsoft.UI.ColorHelper.FromArgb(255, r, g, b));
+            return Microsoft.UI.ColorHelper.FromArgb(255, r, g, b);
         }
 
-        return new SolidColorBrush(Microsoft.UI.ColorHelper.FromArgb(255, 26, 26, 26));
+        return Microsoft.UI.ColorHelper.FromArgb(255, 26, 26, 26);
     }
+
+    private static SolidColorBrush BrushFromHex(string hex) => new(ColorFromHex(hex));
 
     private static double InkCanvasWidth(Canvas canvas)
     {
@@ -1070,13 +1523,21 @@ public sealed partial class PdfViewerControl : UserControl
 
     private static void UpdateStrokePath(InkPath path, InkStroke stroke, double width, double height)
     {
-        int count = stroke.X.Count;
-        if (count == 0)
+        if (stroke.X.Count == 0)
         {
             path.Data = null;
             return;
         }
 
+        var geometry = new PathGeometry();
+        geometry.Figures.Add(CreateStrokeFigure(stroke, width, height));
+        path.Data = geometry;
+    }
+
+    /// <summary>The full geometry for a finished stroke: a dot, or one smooth Catmull-Rom curve.</summary>
+    private static PathFigure CreateStrokeFigure(InkStroke stroke, double width, double height)
+    {
+        int count = stroke.X.Count;
         var points = new Windows.Foundation.Point[count];
         for (int i = 0; i < count; i++)
             points[i] = new Windows.Foundation.Point(stroke.X[i] * width, stroke.Y[i] * height);
@@ -1093,33 +1554,16 @@ public sealed partial class PdfViewerControl : UserControl
         else
         {
             // Catmull-Rom curve through every point. This gives one smooth line
-            // with no corners between the sampled mouse points.
+            // with no corners between the sampled pen points.
             for (int i = 0; i < count - 1; i++)
             {
                 var p0 = i == 0 ? points[0] : points[i - 1];
-                var p1 = points[i];
-                var p2 = points[i + 1];
                 var p3 = i + 2 < count ? points[i + 2] : points[count - 1];
-
-                var control1 = new Windows.Foundation.Point(
-                    p1.X + (p2.X - p0.X) / 6.0,
-                    p1.Y + (p2.Y - p0.Y) / 6.0);
-                var control2 = new Windows.Foundation.Point(
-                    p2.X - (p3.X - p1.X) / 6.0,
-                    p2.Y - (p3.Y - p1.Y) / 6.0);
-
-                figure.Segments.Add(new BezierSegment
-                {
-                    Point1 = control1,
-                    Point2 = control2,
-                    Point3 = p2
-                });
+                figure.Segments.Add(CreateCatmullRomSegment(p0, points[i], points[i + 1], p3));
             }
         }
 
-        var geometry = new PathGeometry();
-        geometry.Figures.Add(figure);
-        path.Data = geometry;
+        return figure;
     }
 
     private void RedrawAllInk()

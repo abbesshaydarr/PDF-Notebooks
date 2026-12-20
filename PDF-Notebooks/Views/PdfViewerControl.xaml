@@ -2,6 +2,7 @@
     x:Class="PDF_Notebooks.Views.PdfViewerControl"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:canvas="using:Microsoft.Graphics.Canvas.UI.Xaml"
     xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
     mc:Ignorable="d">
@@ -118,14 +119,18 @@
             </StackPanel>
 
             <!-- Page surface -->
-            <ScrollViewer x:Name="PageScrollViewer" Visibility="Collapsed"
-                          HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto"
-                          HorizontalScrollMode="Auto" VerticalScrollMode="Enabled"
-                          ViewChanged="PageScrollViewer_ViewChanged"
-                          PointerWheelChanged="PageScrollViewer_PointerWheelChanged"
-                          ZoomMode="Disabled" Background="{ThemeResource AppViewerSurfaceBrush}">
-                <StackPanel x:Name="PagesPanel" HorizontalAlignment="Center" Spacing="16" Padding="20" />
-            </ScrollViewer>
+            <ScrollView x:Name="PageScrollViewer" Visibility="Collapsed"
+                        HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto"
+                        HorizontalScrollMode="Auto" VerticalScrollMode="Enabled"
+                        ViewChanged="PageScrollViewer_ViewChanged"
+                        PointerWheelChanged="PageScrollViewer_PointerWheelChanged"
+                        ZoomMode="Disabled" Background="{ThemeResource AppViewerSurfaceBrush}">
+                <Grid x:Name="PagesPanel" HorizontalAlignment="Center">
+                    <canvas:CanvasVirtualControl x:Name="PageCanvas"
+                                                 RegionsInvalidated="PageCanvas_RegionsInvalidated" />
+                    <Canvas x:Name="InkOverlay" />
+                </Grid>
+            </ScrollView>
 
             <ProgressRing x:Name="LoadingRing" IsActive="False" IsHitTestVisible="False"
                           Width="42" Height="42" HorizontalAlignment="Center" VerticalAlignment="Center" />

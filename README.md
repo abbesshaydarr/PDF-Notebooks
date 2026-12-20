@@ -32,7 +32,7 @@ PDF-Notebooks keeps all your PDFs in one place and lets you group them the way y
 | **Drag and drop** | Move a PDF to another section, move a section to another notebook, or drop `.pdf` files from Explorer onto a section. |
 | **Search** | Search across all notebook names, section names, PDF titles, file names, and notes. |
 | **Viewer** | Continuous page scrolling, page navigation, zoom (50%–250%), fit page to width, and a notes pane per PDF. Zoom with the slider, Ctrl+mouse wheel, or a two-finger pinch on a touchpad. |
-| **Annotations** | Draw smooth freehand ink on any page. Add as many pencils as you want, each with a color and a size you pick. Change the size of the active pencil with the size slider. Erase strokes with the eraser. The tools sit in a floating toolbar at the bottom of the viewer; the **Ink** button in the top toolbar shows or hides it. Strokes and pencils are saved. |
+| **Annotations** | Draw smooth freehand ink on any page. Add as many pencils as you want, each with a color and a size you pick. Change the size of the active pencil with the size slider. Right-click (or press-and-hold) a pencil to edit it: change its color and size, or delete it. Erase strokes with the eraser. The tools sit in a floating toolbar at the bottom of the viewer; the **Ink** button in the top toolbar shows or hides it. Strokes and pencils are saved. |
 | **Resume** | Reopen each PDF on the last page you viewed. |
 | **Layouts** | Floating auto-grow list cards or standard docked sidebars. |
 | **Appearance** | Dark, Light, or follow the Windows theme. |
@@ -181,6 +181,7 @@ The detailed guide is in Releases.
 | Lists toggle | Show or hide the floating notebook and section cards |
 | Notes button | Open or close the notes pane |
 | Notes box | Type notes for the current PDF; notes save automatically |
+| Right-click a pencil | Edit the pencil's color and size, or delete it |
 | Settings button | Open the settings page |
 
 ---
