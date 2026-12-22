@@ -149,6 +149,49 @@
                                               VerticalAlignment="Center"
                                               Toggled="RememberLastPageToggle_Toggled" />
                             </Grid>
+
+                            <Rectangle Height="1" Fill="{ThemeResource AppCardBorderBrush}" Opacity="0.5" />
+
+                            <Grid Padding="16,14" ColumnSpacing="16">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Spacing="3" VerticalAlignment="Center">
+                                    <TextBlock Text="Default canvas for new imports" FontSize="14" FontWeight="SemiBold" />
+                                    <TextBlock Text="Choose the canvas that new imported PDFs and dropped PDF files start with. Each PDF can still change its own canvas later."
+                                               FontSize="12" Opacity="0.65" TextWrapping="Wrap" />
+                                </StackPanel>
+                                <ComboBox x:Name="CanvasModeComboBox" Grid.Column="1" Width="170"
+                                          VerticalAlignment="Center"
+                                          SelectionChanged="CanvasModeComboBox_SelectionChanged">
+                                    <ComboBoxItem Content="Standard PDF" Tag="Standard" />
+                                    <ComboBoxItem Content="Infinite canvas" Tag="Infinite" />
+                                    <ComboBoxItem Content="Fixed size" Tag="Fixed" />
+                                </ComboBox>
+                            </Grid>
+
+                            <Rectangle Height="1" Fill="{ThemeResource AppCardBorderBrush}" Opacity="0.5" />
+
+                            <Grid Padding="16,14" ColumnSpacing="16">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Spacing="3" VerticalAlignment="Center">
+                                    <TextBlock Text="Fixed canvas size" FontSize="14" FontWeight="SemiBold" />
+                                    <TextBlock Text="Width and height in points (1/72 inch) for the fixed size canvas."
+                                               FontSize="12" Opacity="0.65" TextWrapping="Wrap" />
+                                </StackPanel>
+                                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                    <NumberBox x:Name="CanvasWidthBox" Width="110" Minimum="100" Maximum="100000"
+                                               Header="Width" SpinButtonPlacementMode="Compact"
+                                               ValueChanged="CanvasSizeBox_ValueChanged" />
+                                    <NumberBox x:Name="CanvasHeightBox" Width="110" Minimum="100" Maximum="100000"
+                                               Header="Height" SpinButtonPlacementMode="Compact"
+                                               ValueChanged="CanvasSizeBox_ValueChanged" />
+                                </StackPanel>
+                            </Grid>
                         </StackPanel>
                     </Border>
                 </StackPanel>

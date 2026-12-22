@@ -13,6 +13,9 @@ public class AppSettings : ObservableObject
     private int _defaultZoomPercent = 100;
     private bool _rememberLastPage = true;
     private bool _showPdfFileSize = true;
+    private string _canvasMode = "Infinite";
+    private double _canvasWidth = 1600;
+    private double _canvasHeight = 1200;
 
     public bool UseFloatingSidebars
     {
@@ -42,5 +45,26 @@ public class AppSettings : ObservableObject
     {
         get => _showPdfFileSize;
         set => SetProperty(ref _showPdfFileSize, value);
+    }
+
+    /// <summary>Canvas used for new imports: "Standard", "Infinite", or "Fixed".</summary>
+    public string CanvasMode
+    {
+        get => _canvasMode;
+        set => SetProperty(ref _canvasMode, value);
+    }
+
+    /// <summary>Fixed canvas width in PDF points.</summary>
+    public double CanvasWidth
+    {
+        get => _canvasWidth;
+        set => SetProperty(ref _canvasWidth, value);
+    }
+
+    /// <summary>Fixed canvas height in PDF points.</summary>
+    public double CanvasHeight
+    {
+        get => _canvasHeight;
+        set => SetProperty(ref _canvasHeight, value);
     }
 }

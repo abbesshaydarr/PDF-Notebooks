@@ -16,7 +16,7 @@ Built with **WinUI 3**, **.NET 10**, and the **Windows App SDK**. Packaged as a 
 
 PDF-Notebooks keeps all your PDFs in one place and lets you group them the way you think: notebooks, sections inside each notebook, and PDFs inside each section.
 
-- PDFs are **copied** into the app's own storage on import, so the library does not depend on the original files.
+- PDFs are **copied** into the app's own storage on import as a `.notebox` package, so the library does not depend on the original files.
 - Sections are **logical groups**, not folders. The whole hierarchy lives in one JSON index.
 - The viewer uses the built-in `Windows.Data.Pdf` API. No external PDF engine is needed.
 
@@ -31,8 +31,9 @@ PDF-Notebooks keeps all your PDFs in one place and lets you group them the way y
 | **PDFs** | Import one or more PDFs, rename and delete them, and read them in the viewer. |
 | **Drag and drop** | Move a PDF to another section, move a section to another notebook, or drop `.pdf` files from Explorer onto a section. |
 | **Search** | Search across all notebook names, section names, PDF titles, file names, and notes. |
-| **Viewer** | Continuous page scrolling, page navigation, zoom (50%–250%), fit page to width, and a notes pane per PDF. Zoom with the slider, Ctrl+mouse wheel, or a two-finger pinch on a touchpad. |
-| **Annotations** | Draw smooth freehand ink on any page. Add as many pencils as you want, each with a color and a size you pick. Change the size of the active pencil with the size slider. Right-click (or press-and-hold) a pencil to edit it: change its color and size, or delete it. Erase strokes with the eraser. The tools sit in a floating toolbar at the bottom of the viewer; the **Ink** button in the top toolbar shows or hides it. Strokes and pencils are saved. |
+| **Viewer** | Continuous page scrolling, page navigation, zoom (50%–250%), fit page to width, and a notes pane per PDF. Zoom with the slider, Ctrl+mouse wheel, or a two-finger pinch on a touchpad. Pages render again at each zoom level, so they stay sharp. |
+| **Pages** | Move a page up or down to swap its place, and edit its width and height in points. Page edits are saved in the `.notebox` file. |
+| **Annotations** | Draw smooth freehand ink on any page. Add as many pencils as you want, each with a color and a size you pick. Change the size of the active pencil with the size slider. Right-click (or press-and-hold) a pencil to edit it: change its color and size, or delete it. Erase strokes with the eraser. The tools sit in a floating toolbar at the bottom of the viewer; the **Ink** button in the top toolbar shows or hides it. Strokes and pencils are saved. Undo and redo ink changes with the toolbar buttons or Ctrl+Z / Ctrl+Y. |
 | **Resume** | Reopen each PDF on the last page you viewed. |
 | **Layouts** | Floating auto-grow list cards or standard docked sidebars. |
 | **Appearance** | Dark, Light, or follow the Windows theme. |
@@ -98,12 +99,13 @@ AppData/
 ├─ library.json          Notebook, section, and PDF index
 ├─ settings.json         User preferences
 ├─ Pdfs/
-│  ├─ 3f2a91....pdf      Imported PDF copy, named by GUID
-│  └─ 9b10cc....pdf
+│  ├─ 3f2a91....notebox   Imported PDF package, named by GUID
+│  └─ 9b10cc....notebox
 └─ library.json.corrupt-YYYYMMDDHHMMSS.bak   Created only if library.json is unreadable
 ```
 
-- **Copy, never link.** On import, the file bytes are copied to `Pdfs/<guid>.pdf`. After that, the original path is not stored or used again. Moving or deleting the original file does not affect your library.
+- **Copy, never link.** On import, the PDF bytes are stored in `Pdfs/<guid>.notebox`. After that, the original path is not stored or used again. Moving or deleting the original file does not affect your library.
+- **`.notebox` packages.** A `.notebox` file is a zip file with the original PDF (`document.pdf`) and a manifest (`manifest.json`). The manifest stores page order, per-page size overrides, and canvas positions (for a future infinite canvas). The source PDF never changes. Older entries that point to a bare `.pdf` file are converted to `.notebox` the first time they open.
 - **Sections are virtual.** No folder is created for a section. The hierarchy exists only in `library.json`.
 - **Flat storage.** Every PDF from every notebook lives in the single `Pdfs` folder.
 - **Ink annotations.** Pencil strokes are saved per PDF in the `Ink` folder, one JSON file per PDF entry. Your pencils (color and size) are saved in `Ink\pencils.json`.
@@ -182,6 +184,7 @@ The detailed guide is in Releases.
 | Notes button | Open or close the notes pane |
 | Notes box | Type notes for the current PDF; notes save automatically |
 | Right-click a pencil | Edit the pencil's color and size, or delete it |
+| Undo / Redo buttons, or Ctrl+Z / Ctrl+Y | Undo or redo ink strokes and erasing |
 | Settings button | Open the settings page |
 
 ---

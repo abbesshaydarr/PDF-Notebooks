@@ -524,14 +524,120 @@ public sealed partial class MainWindow : Window
         var files = await picker.PickMultipleFilesAsync();
         if (files is null || files.Count == 0) return;
 
+        // Ask how the imported PDF should look: standard pages, or pages on a
+        // blank canvas (infinite or fixed size).
+        NoteboxCanvas? canvas = await AskImportCanvasAsync(files.Count);
+        if (canvas is null) return;
+
         foreach (var file in files)
         {
             // AddPdfToSectionAsync physically COPIES the bytes into the app's own
             // Pdfs storage folder and only ever stores a generated file name
             // afterwards — the original path (file.Path) is used once, here,
             // purely as the copy source, and then discarded.
-            await App.Library.AddPdfToSectionAsync(section, file.Path);
+            await App.Library.AddPdfToSectionAsync(section, file.Path, CloneCanvas(canvas));
         }
+    }
+
+    private static NoteboxCanvas CloneCanvas(NoteboxCanvas canvas) => new()
+    {
+        Enabled = canvas.Enabled,
+        IsInfinite = canvas.IsInfinite,
+        Width = canvas.Width,
+        Height = canvas.Height
+    };
+
+    /// <summary>Canvas settings from the app-wide defaults in Settings.</summary>
+    private static NoteboxCanvas CreateCanvasFromSettings()
+    {
+        var s = App.Settings.Current;
+        return s.CanvasMode switch
+        {
+            "Standard" => new NoteboxCanvas { Enabled = false },
+            "Fixed" => new NoteboxCanvas { Enabled = true, IsInfinite = false, Width = s.CanvasWidth, Height = s.CanvasHeight },
+            _ => new NoteboxCanvas { Enabled = true, IsInfinite = true }
+        };
+    }
+
+    /// <summary>Asks for the canvas choice during import. Returns null when cancelled.</summary>
+    private async Task<NoteboxCanvas?> AskImportCanvasAsync(int fileCount)
+    {
+        var s = App.Settings.Current;
+        var standard = new RadioButton { Content = "Standard PDF (pages flow like a normal reader)" };
+        var infinite = new RadioButton { Content = "Infinite canvas (blank canvas around the pages)" };
+        var fixedSize = new RadioButton { Content = "Fixed size canvas (blank canvas with an exact size)" };
+
+        var widthBox = new NumberBox
+        {
+            Header = "Canvas width (points)",
+            Minimum = 100,
+            Maximum = 100000,
+            Value = Math.Clamp(s.CanvasWidth, 100, 100000),
+            SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact,
+            IsEnabled = false
+        };
+        var heightBox = new NumberBox
+        {
+            Header = "Canvas height (points)",
+            Minimum = 100,
+            Maximum = 100000,
+            Value = Math.Clamp(s.CanvasHeight, 100, 100000),
+            SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact,
+            IsEnabled = false
+        };
+
+        void SyncFixedBoxes()
+        {
+            bool isFixed = fixedSize.IsChecked == true;
+            widthBox.IsEnabled = isFixed;
+            heightBox.IsEnabled = isFixed;
+        }
+        standard.Checked += (_, _) => SyncFixedBoxes();
+        infinite.Checked += (_, _) => SyncFixedBoxes();
+        fixedSize.Checked += (_, _) => SyncFixedBoxes();
+
+        switch (s.CanvasMode)
+        {
+            case "Standard": standard.IsChecked = true; break;
+            case "Fixed": fixedSize.IsChecked = true; break;
+            default: infinite.IsChecked = true; break;
+        }
+
+        var panel = new StackPanel { Spacing = 10, MinWidth = 360 };
+        panel.Children.Add(new TextBlock
+        {
+            Text = fileCount == 1 ? "How should this PDF open?" : $"How should these {fileCount} PDFs open?",
+            TextWrapping = TextWrapping.Wrap
+        });
+        panel.Children.Add(standard);
+        panel.Children.Add(infinite);
+        panel.Children.Add(fixedSize);
+        panel.Children.Add(widthBox);
+        panel.Children.Add(heightBox);
+
+        var dialog = new ContentDialog
+        {
+            Title = "Import PDF",
+            Content = panel,
+            PrimaryButtonText = "Import",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = Content.XamlRoot
+        };
+
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return null;
+
+        if (standard.IsChecked == true)
+            return new NoteboxCanvas { Enabled = false };
+
+        if (fixedSize.IsChecked == true)
+        {
+            double width = double.IsNaN(widthBox.Value) ? s.CanvasWidth : Math.Clamp(widthBox.Value, 100, 100000);
+            double height = double.IsNaN(heightBox.Value) ? s.CanvasHeight : Math.Clamp(heightBox.Value, 100, 100000);
+            return new NoteboxCanvas { Enabled = true, IsInfinite = false, Width = width, Height = height };
+        }
+
+        return new NoteboxCanvas { Enabled = true, IsInfinite = true };
     }
 
     // ---------------------------------------------------------------------
@@ -610,6 +716,25 @@ public sealed partial class MainWindow : Window
 
     private async Task OpenPdfAsync(PdfItem pdf)
     {
+        // Older library entries point to a bare .pdf file. Convert them to a
+        // .notebox package the first time they open.
+        if (!pdf.StoredFileName.EndsWith(NoteboxService.FileExtension, StringComparison.OrdinalIgnoreCase))
+        {
+            try
+            {
+                string converted = await NoteboxService.ConvertLegacyPdfAsync(pdf.StoredFileName);
+                if (!string.Equals(converted, pdf.StoredFileName, StringComparison.Ordinal))
+                {
+                    pdf.StoredFileName = converted;
+                    await App.Library.SaveNowAsync();
+                }
+            }
+            catch
+            {
+                // If conversion fails, the viewer can still try to open the old file.
+            }
+        }
+
         string fullPath = StorageService.GetPdfFullPath(pdf.StoredFileName);
         int previousPageCount = pdf.PageCount;
         _viewingPdf = pdf;
@@ -743,7 +868,7 @@ public sealed partial class MainWindow : Window
                 if (item is StorageFile file &&
                     string.Equals(System.IO.Path.GetExtension(file.Path), ".pdf", StringComparison.OrdinalIgnoreCase))
                 {
-                    await App.Library.AddPdfToSectionAsync(targetSection, file.Path);
+                    await App.Library.AddPdfToSectionAsync(targetSection, file.Path, CreateCanvasFromSettings());
                 }
             }
         }

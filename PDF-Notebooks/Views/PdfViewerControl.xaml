@@ -77,6 +77,48 @@
                 <Button x:Name="FitWidthButton" Click="FitWidthButton_Click" Padding="8,4" IsEnabled="False"
                         Content="Fit" ToolTipService.ToolTip="Fit page to width" AutomationProperties.Name="Fit page to width" />
 
+                <Button x:Name="PageLayoutButton" Padding="8,4" IsEnabled="False"
+                        ToolTipService.ToolTip="Page order and size" AutomationProperties.Name="Page order and size">
+                    <StackPanel Orientation="Horizontal" Spacing="5">
+                        <FontIcon Glyph="&#xE8A5;" FontSize="12" />
+                        <TextBlock Text="Page" FontSize="12" VerticalAlignment="Center" />
+                    </StackPanel>
+                    <Button.Flyout>
+                        <MenuFlyout>
+                            <MenuFlyoutItem Text="Move page up" Click="MovePageUp_Click" />
+                            <MenuFlyoutItem Text="Move page down" Click="MovePageDown_Click" />
+                            <MenuFlyoutSeparator />
+                            <MenuFlyoutItem Text="Edit page size..." Click="PageSizeMenuItem_Click" />
+                            <MenuFlyoutItem Text="Edit page position..." Click="PagePositionMenuItem_Click" />
+                        </MenuFlyout>
+                    </Button.Flyout>
+                </Button>
+
+                <Button x:Name="CanvasButton" Padding="8,4" IsEnabled="False"
+                        ToolTipService.ToolTip="Canvas size" AutomationProperties.Name="Canvas size">
+                    <StackPanel Orientation="Horizontal" Spacing="5">
+                        <FontIcon Glyph="&#xE7C4;" FontSize="12" />
+                        <TextBlock Text="Canvas" FontSize="12" VerticalAlignment="Center" />
+                    </StackPanel>
+                    <Button.Flyout>
+                        <MenuFlyout>
+                            <MenuFlyoutItem Text="Canvas size..." Click="CanvasSettingsMenuItem_Click" />
+                            <MenuFlyoutItem Text="Use standard PDF (no extra canvas)" Click="StandardCanvasMenuItem_Click" />
+                        </MenuFlyout>
+                    </Button.Flyout>
+                </Button>
+
+                <Rectangle Width="1" Height="18" Fill="Gray" Opacity="0.35" Margin="4,0" />
+
+                <Button x:Name="UndoButton" Click="UndoButton_Click" Padding="6,4" IsEnabled="False"
+                        ToolTipService.ToolTip="Undo (Ctrl+Z)" AutomationProperties.Name="Undo">
+                    <FontIcon Glyph="&#xE7A7;" FontSize="12" />
+                </Button>
+                <Button x:Name="RedoButton" Click="RedoButton_Click" Padding="6,4" IsEnabled="False"
+                        ToolTipService.ToolTip="Redo (Ctrl+Y)" AutomationProperties.Name="Redo">
+                    <FontIcon Glyph="&#xE7A6;" FontSize="12" />
+                </Button>
+
                 <Rectangle Width="1" Height="18" Fill="Gray" Opacity="0.35" Margin="4,0" />
 
                 <ToggleButton x:Name="InkToolbarToggleButton" Padding="8,4" IsEnabled="False"

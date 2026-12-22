@@ -138,22 +138,18 @@ public static class StorageService
     public static string GetPdfFullPath(string storedFileName) => Path.Combine(PdfsFolderPath, storedFileName);
 
     /// <summary>
-    /// Copies the given source PDF into the app's managed Pdfs folder under a new
-    /// guid-based name, guaranteeing we never keep a reference to (or dependency on)
-    /// the original path. Returns the new stored file name (no directory part).
+    /// Copies the given source PDF into the app's managed Pdfs folder as a
+    /// .notebox package under a new guid-based name. The package holds the
+    /// original PDF plus a manifest, and never references the original path.
+    /// Returns the new stored file name (no directory part).
     /// </summary>
-    public static async Task<string> CopyPdfIntoStorageAsync(string sourceFullPath)
+    public static async Task<string> CopyPdfIntoStorageAsync(string sourceFullPath, NoteboxCanvas? canvas = null)
     {
         EnsureFoldersExist();
-        string storedName = Guid.NewGuid().ToString("N") + ".pdf";
+        string storedName = Guid.NewGuid().ToString("N") + NoteboxService.FileExtension;
         string destPath = GetPdfFullPath(storedName);
 
-        using (var sourceStream = new FileStream(sourceFullPath, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, useAsync: true))
-        using (var destStream = new FileStream(destPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, useAsync: true))
-        {
-            await sourceStream.CopyToAsync(destStream);
-        }
-
+        await NoteboxService.CreatePackageAsync(sourceFullPath, destPath, canvas);
         return storedName;
     }
 

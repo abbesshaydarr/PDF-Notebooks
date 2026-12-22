@@ -109,10 +109,10 @@ public class LibraryService
     /// The original file at sourceFullPath is left untouched and is never
     /// referenced again after this call returns.
     /// </summary>
-    public async Task<PdfItem> AddPdfToSectionAsync(Section section, string sourceFullPath)
+    public async Task<PdfItem> AddPdfToSectionAsync(Section section, string sourceFullPath, NoteboxCanvas? canvas = null)
     {
         var fileInfo = new System.IO.FileInfo(sourceFullPath);
-        string storedName = await StorageService.CopyPdfIntoStorageAsync(sourceFullPath);
+        string storedName = await StorageService.CopyPdfIntoStorageAsync(sourceFullPath, canvas);
 
         var item = new PdfItem
         {

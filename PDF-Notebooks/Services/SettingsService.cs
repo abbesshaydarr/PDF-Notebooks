@@ -63,6 +63,9 @@ public class SettingsService
         Current.DefaultZoomPercent = Math.Clamp(source.DefaultZoomPercent, 50, 250);
         Current.RememberLastPage = source.RememberLastPage;
         Current.ShowPdfFileSize = source.ShowPdfFileSize;
+        Current.CanvasMode = source.CanvasMode is "Standard" or "Infinite" or "Fixed" ? source.CanvasMode : "Infinite";
+        Current.CanvasWidth = Math.Clamp(source.CanvasWidth, 100, 100000);
+        Current.CanvasHeight = Math.Clamp(source.CanvasHeight, 100, 100000);
     }
 
     public async Task SaveAsync()

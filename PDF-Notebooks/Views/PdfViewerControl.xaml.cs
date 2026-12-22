@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
 using Microsoft.Graphics.Canvas;
@@ -34,11 +35,27 @@ public sealed partial class PdfViewerControl : UserControl
 {
     private PdfDocument? _document;
     private PdfItem? _currentItem;
+    private NoteboxManifest _manifest = new();
+    private List<NoteboxPage> Pages => _manifest.Pages;
+    private string? _packagePath;
+    private IRandomAccessStream? _sourceStream;
+    private bool _resetScrollToCurrentPage;
     private readonly List<CanvasBitmap?> _pageBitmaps = new();
     private readonly List<Canvas> _pageCanvases = new();
     private readonly List<double> _pageOffsets = new();
     private readonly List<double> _pagePointWidths = new();
     private readonly List<double> _pagePointHeights = new();
+    private readonly List<double> _pageLefts = new();
+    private InkSurface? _canvasInkSurface;
+    private double _canvasWorldLeft;
+    private double _canvasWorldTop;
+    private double _canvasWorldWidth;
+    private double _canvasWorldHeight;
+    private double _canvasPage0X;
+    private double _canvasPage0Y;
+    private const double InfiniteCanvasPoints = 20000;
+    private const double CanvasPageGapPoints = 24;
+    private const int CanvasPageIndex = -1;
     private readonly List<double> _pageRenderedScales = new();
     private readonly Dictionary<int, List<InkStroke>> _inkByPage = new();
     private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _notesSaveTimer;
@@ -55,7 +72,7 @@ public sealed partial class PdfViewerControl : UserControl
     private const double EraserRadiusPx = 14.0;
     private double _inkThicknessPx = 2.5;
     private bool _isSyncingPenSize;
-    private const double MaxRenderSide = 3200;
+    private const double MaxRenderSide = 8192;
     private const double PagePadding = 20.0;
     private const double PageSpacing = 16.0;
     private double _contentWidth;
@@ -80,10 +97,24 @@ public sealed partial class PdfViewerControl : UserControl
     private bool _scrollManipulationSuppressed;
     private ScrollingScrollMode _savedHorizontalScrollMode = ScrollingScrollMode.Auto;
     private ScrollingScrollMode _savedVerticalScrollMode = ScrollingScrollMode.Enabled;
+    private bool _isPanning;
+    private Pointer? _panPointer;
+    private double _panStartHorizontal;
+    private double _panStartVertical;
+    private Windows.Foundation.Point _panStartPoint;
+    private bool _isDraggingPage;
+    private Pointer? _dragPagePointer;
+    private int _dragDisplayIndex = -1;
+    private Windows.Foundation.Point _dragStartPointer;
+    private double _dragStartCanvasX;
+    private double _dragStartCanvasY;
     private Flyout? _pencilEditFlyout;
     private ColorPicker? _editPencilColorPicker;
     private Slider? _editPencilSizeSlider;
     private PencilPreset? _editPencilPreset;
+    private readonly List<InkUndoAction> _undoStack = new();
+    private readonly List<InkUndoAction> _redoStack = new();
+    private readonly List<(int Index, InkStroke Stroke)> _pendingErase = new();
 
     /// <summary>Weight of each new raw sample when smoothing a stroke (0 = frozen, 1 = raw).</summary>
     private const double InkSmoothingAlpha = 0.5;
@@ -114,6 +145,28 @@ public sealed partial class PdfViewerControl : UserControl
         LoadPencilPresets();
         BuildPencilButtons();
         PencilColorPicker.Color = Microsoft.UI.ColorHelper.FromArgb(255, 209, 52, 56);
+
+        AddHandler(KeyDownEvent, new KeyEventHandler(Root_KeyDown), true);
+
+        // Middle mouse button (wheel button) drags the page like a hand tool.
+        PageScrollViewer.PointerPressed += PageScrollViewer_PanPressed;
+        PageScrollViewer.PointerMoved += PageScrollViewer_PanMoved;
+        PageScrollViewer.PointerReleased += PageScrollViewer_PanReleased;
+        PageScrollViewer.PointerCanceled += PageScrollViewer_PanCanceled;
+        PageScrollViewer.PointerCaptureLost += PageScrollViewer_PanCaptureLost;
+        PageCanvas.PointerPressed += PageCanvas_PanPressed;
+        PageCanvas.PointerMoved += PageCanvas_PanMoved;
+        PageCanvas.PointerReleased += PageCanvas_PanReleased;
+        PageCanvas.PointerCanceled += PageCanvas_PanCanceled;
+        PageCanvas.PointerCaptureLost += PageCanvas_PanCaptureLost;
+        PageCanvas.RightTapped += PageCanvas_RightTapped;
+
+        // Left-button drag moves a page on the canvas (canvas mode only).
+        PageCanvas.PointerPressed += PageCanvas_DragPagePressed;
+        PageCanvas.PointerMoved += PageCanvas_DragPageMoved;
+        PageCanvas.PointerReleased += PageCanvas_DragPageReleased;
+        PageCanvas.PointerCanceled += PageCanvas_DragPageCanceled;
+        PageCanvas.PointerCaptureLost += PageCanvas_DragPageCaptureLost;
     }
 
     public bool IsListsOpen => ListsToggleButton.IsChecked == true;
@@ -145,6 +198,9 @@ public sealed partial class PdfViewerControl : UserControl
     public async Task LoadAsync(PdfItem item, string fullPath)
     {
         FinishInkStroke();
+        _undoStack.Clear();
+        _redoStack.Clear();
+        UpdateUndoRedoButtons();
         FlushNotesSave();
         _renderTimer.Stop();
         _scrollInProgress = false;
@@ -167,21 +223,54 @@ public sealed partial class PdfViewerControl : UserControl
             ZoomSlider.Value = Math.Clamp(DefaultZoomPercent, 50, 250);
             _zoom = ZoomSlider.Value / 100.0;
 
-            var file = await StorageFile.GetFileFromPathAsync(fullPath);
-            if (loadVersion != _renderVersion) return;
+            _manifest = new NoteboxManifest();
+            _packagePath = null;
+            _sourceStream?.Dispose();
+            _sourceStream = null;
+            _resetScrollToCurrentPage = true;
+            _canvasWorldLeft = _canvasWorldTop = _canvasWorldWidth = _canvasWorldHeight = 0;
+            _canvasPage0X = _canvasPage0Y = 0;
 
-            var document = await PdfDocument.LoadFromFileAsync(file);
+            PdfDocument document;
+            if (fullPath.EndsWith(NoteboxService.FileExtension, StringComparison.OrdinalIgnoreCase))
+            {
+                var package = await NoteboxService.ReadPackageAsync(fullPath);
+                if (loadVersion != _renderVersion) return;
+
+                _manifest = package.Manifest;
+                _packagePath = fullPath;
+                _sourceStream = new InMemoryRandomAccessStream();
+                using (var writer = new DataWriter(_sourceStream))
+                {
+                    writer.WriteBytes(package.PdfBytes);
+                    await writer.StoreAsync();
+                    await writer.FlushAsync();
+                    writer.DetachStream();
+                }
+                _sourceStream.Seek(0);
+                document = await PdfDocument.LoadFromStreamAsync(_sourceStream);
+            }
+            else
+            {
+                var file = await StorageFile.GetFileFromPathAsync(fullPath);
+                if (loadVersion != _renderVersion) return;
+                document = await PdfDocument.LoadFromFileAsync(file);
+            }
             if (loadVersion != _renderVersion) return;
 
             _document = document;
+            bool manifestChanged = SyncPagesWithDocument((int)document.PageCount);
             LoadInkForItem(item);
             InkToolbarToggleButton.IsEnabled = true;
             SetInkToolbarVisible(true);
             item.PageCount = (int)_document.PageCount;
             _currentPageIndex = _document.PageCount == 0 || !RememberLastPage
                 ? 0
-                : Math.Clamp(item.LastPageViewed - 1, 0, (int)_document.PageCount - 1);
+                : Math.Clamp(item.LastPageViewed - 1, 0, Pages.Count - 1);
             PdfTitleText.Text = item.Title;
+
+            if (manifestChanged)
+                await SaveManifestAsync();
 
             await RenderDocumentAsync();
         }
@@ -205,12 +294,22 @@ public sealed partial class PdfViewerControl : UserControl
     public void Clear()
     {
         FinishInkStroke();
+        _undoStack.Clear();
+        _redoStack.Clear();
+        UpdateUndoRedoButtons();
         FlushNotesSave();
         _renderTimer.Stop();
         _scrollInProgress = false;
         _renderVersion++;
         _document = null;
         _currentItem = null;
+        _manifest = new NoteboxManifest();
+        _packagePath = null;
+        _sourceStream?.Dispose();
+        _sourceStream = null;
+        _canvasWorldLeft = _canvasWorldTop = _canvasWorldWidth = _canvasWorldHeight = 0;
+        _canvasPage0X = _canvasPage0Y = 0;
+        _canvasInkSurface = null;
         _currentPageIndex = 0;
         LoadingRing.IsActive = false;
         PageScrollViewer.Visibility = Visibility.Collapsed;
@@ -285,6 +384,66 @@ public sealed partial class PdfViewerControl : UserControl
         NextPageButton.IsEnabled = enabled && _currentPageIndex < pageCount - 1;
         PageNumberBox.IsEnabled = enabled && pageCount > 0;
         FitWidthButton.IsEnabled = enabled && pageCount > 0;
+        PageLayoutButton.IsEnabled = enabled && pageCount > 0;
+        CanvasButton.IsEnabled = enabled && pageCount > 0;
+    }
+
+    /// <summary>
+    /// Makes the manifest page list match the PDF page count. Pages keep their
+    /// size overrides and canvas positions when their source page still exists.
+    /// </summary>
+    private bool SyncPagesWithDocument(int sourcePageCount)
+    {
+        bool valid = Pages.Count == sourcePageCount;
+        if (valid)
+        {
+            var seen = new HashSet<int>();
+            foreach (var page in Pages)
+            {
+                if (page.SourcePageIndex < 0 || page.SourcePageIndex >= sourcePageCount || !seen.Add(page.SourcePageIndex))
+                {
+                    valid = false;
+                    break;
+                }
+            }
+        }
+        if (valid) return false;
+
+        var bySource = new Dictionary<int, NoteboxPage>();
+        foreach (var page in Pages)
+        {
+            if (page.SourcePageIndex >= 0 && page.SourcePageIndex < sourcePageCount)
+                bySource.TryAdd(page.SourcePageIndex, page);
+        }
+
+        var rebuilt = new List<NoteboxPage>(sourcePageCount);
+        for (int i = 0; i < sourcePageCount; i++)
+        {
+            if (bySource.TryGetValue(i, out var existing))
+                rebuilt.Add(existing);
+            else
+                rebuilt.Add(new NoteboxPage { SourcePageIndex = i });
+        }
+
+        _manifest.Pages = rebuilt;
+        return true;
+    }
+
+    /// <summary>Returns the source PDF page index for a page in display order.</summary>
+    private int SourcePageFor(int displayIndex) =>
+        displayIndex >= 0 && displayIndex < Pages.Count ? Pages[displayIndex].SourcePageIndex : displayIndex;
+
+    private async Task SaveManifestAsync()
+    {
+        if (_packagePath is null) return;
+        try
+        {
+            await NoteboxService.SaveManifestAsync(_packagePath, _manifest);
+        }
+        catch
+        {
+            // Page edits stay in memory if the package cannot be written.
+        }
     }
 
     private async Task RenderDocumentAsync()
@@ -320,7 +479,7 @@ public sealed partial class PdfViewerControl : UserControl
         if (_document is null) return;
 
         ++_renderVersion;
-        int pageCount = (int)_document.PageCount;
+        int pageCount = Pages.Count;
         if (pageCount == 0)
         {
             ShowError(_currentItem?.Title ?? string.Empty, "This PDF has no pages.");
@@ -330,7 +489,11 @@ public sealed partial class PdfViewerControl : UserControl
         // Keep the reader on the same part of the same page after zoom.
         int anchorIndex = Math.Clamp(_currentPageIndex, 0, pageCount - 1);
         double anchorFraction = 0;
-        if (anchorIndex < _pageOffsets.Count && anchorIndex < _pagePointHeights.Count)
+        if (_resetScrollToCurrentPage)
+        {
+            _resetScrollToCurrentPage = false;
+        }
+        else if (anchorIndex < _pageOffsets.Count && anchorIndex < _pagePointHeights.Count)
         {
             double anchorHeight = PageDisplayHeight(anchorIndex);
             if (anchorHeight > 0)
@@ -343,32 +506,48 @@ public sealed partial class PdfViewerControl : UserControl
         _currentPageIndex = Math.Clamp(_currentPageIndex, 0, pageCount - 1);
         ClearPageSurface();
 
-        double pageOffset = 0;
+        // Read the effective page sizes first so the canvas layout can use them.
+        var pageWidths = new double[pageCount];
+        var pageHeights = new double[pageCount];
         for (int i = 0; i < pageCount; i++)
         {
-            using PdfPage page = _document.GetPage((uint)i);
+            NoteboxPage pageInfo = Pages[i];
+            using PdfPage page = _document.GetPage((uint)pageInfo.SourcePageIndex);
+            pageWidths[i] = Math.Max(1, pageInfo.Width ?? page.Size.Width);
+            pageHeights[i] = Math.Max(1, pageInfo.Height ?? page.Size.Height);
+        }
 
-            // Pages are drawn on the Win2D canvas. Only the ink overlay is a
-            // XAML element, one transparent Canvas for each page.
-            var canvas = new InkSurface
-            {
-                Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
-                IsHitTestVisible = false
-            };
-            canvas.PointerPressed += PageCanvas_PointerPressed;
-            canvas.PointerMoved += PageCanvas_PointerMoved;
-            canvas.PointerReleased += PageCanvas_PointerReleased;
-            canvas.PointerCanceled += PageCanvas_PointerCanceled;
-            canvas.PointerCaptureLost += PageCanvas_PointerCaptureLost;
+        bool canvasMode = _manifest.Canvas.Enabled;
+        double oldLeft = _canvasWorldLeft;
+        double oldTop = _canvasWorldTop;
+        double oldWidth = _canvasWorldWidth;
+        double oldHeight = _canvasWorldHeight;
+        double oldPage0X = _canvasPage0X;
+        double oldPage0Y = _canvasPage0Y;
 
-            _pageOffsets.Add(pageOffset);
-            _pagePointWidths.Add(page.Size.Width);
-            _pagePointHeights.Add(page.Size.Height);
+        if (canvasMode)
+        {
+            ApplyCanvasLayout(pageWidths, pageHeights);
+            RemapCanvasInkToNewLayout(oldLeft, oldTop, oldWidth, oldHeight, oldPage0X, oldPage0Y);
+        }
+
+        if (canvasMode)
+        {
+            _canvasInkSurface = CreateInkSurface();
+            InkOverlay.Children.Add(_canvasInkSurface);
+        }
+
+        for (int i = 0; i < pageCount; i++)
+        {
+            var canvas = CreateInkSurface();
+            _pageOffsets.Add(0);
+            _pageLefts.Add(0);
+            _pagePointWidths.Add(pageWidths[i]);
+            _pagePointHeights.Add(pageHeights[i]);
             _pageCanvases.Add(canvas);
             _pageBitmaps.Add(null);
             _pageRenderedScales.Add(0);
             InkOverlay.Children.Add(canvas);
-            pageOffset += page.Size.Height * _zoom + PageSpacing;
         }
 
         UpdatePageSurfaceLayout();
@@ -381,19 +560,107 @@ public sealed partial class PdfViewerControl : UserControl
         PageScrollViewer.UpdateLayout();
 
         double targetOffset = _pageOffsets[anchorIndex] + anchorFraction * PageDisplayHeight(anchorIndex);
-        ScrollToVerticalOffset(targetOffset);
+        double targetX = canvasMode ? CenterPageX(anchorIndex) : PageScrollViewer.HorizontalOffset;
+        ScrollToOffset(targetX, targetOffset);
 
         UpdatePageIndicator();
         await RunScheduledPageRenderAsync();
     }
 
-    private double PageDisplayWidth(int index) => _pagePointWidths[index] * _zoom;
+        private double PageDisplayWidth(int index) => _pagePointWidths[index] * _zoom;
 
     private double PageDisplayHeight(int index) => _pagePointHeights[index] * _zoom;
 
-    private double PageLeft(int index) => Math.Max(0, (_contentWidth - PageDisplayWidth(index)) / 2.0);
+    private double PageLeft(int index) =>
+        index >= 0 && index < _pageLefts.Count ? _pageLefts[index] : 0;
 
-    private double PageTop(int index) => PagePadding + _pageOffsets[index];
+    private double PageTop(int index) =>
+        index >= 0 && index < _pageOffsets.Count ? _pageOffsets[index] : 0;
+
+    private InkSurface CreateInkSurface()
+    {
+        var canvas = new InkSurface
+        {
+            Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
+            IsHitTestVisible = false
+        };
+        canvas.PointerPressed += PageCanvas_PointerPressed;
+        canvas.PointerMoved += PageCanvas_PointerMoved;
+        canvas.PointerReleased += PageCanvas_PointerReleased;
+        canvas.PointerCanceled += PageCanvas_PointerCanceled;
+        canvas.PointerCaptureLost += PageCanvas_PointerCaptureLost;
+        canvas.RightTapped += PageCanvas_RightTapped;
+        return canvas;
+    }
+
+    private void ApplyCanvasLayout(double[] pageWidths, double[] pageHeights)
+    {
+        var cfg = _manifest.Canvas;
+        double stackWidth = 0;
+        double stackHeight = 0;
+        for (int i = 0; i < pageWidths.Length; i++)
+        {
+            stackWidth = Math.Max(stackWidth, pageWidths[i]);
+            stackHeight += pageHeights[i] + (i > 0 ? CanvasPageGapPoints : 0);
+        }
+
+        double sheetWidth;
+        double sheetHeight;
+        if (cfg.IsInfinite)
+        {
+            sheetWidth = Math.Max(InfiniteCanvasPoints, stackWidth + 2000);
+            sheetHeight = Math.Max(InfiniteCanvasPoints, stackHeight + 2000);
+        }
+        else
+        {
+            sheetWidth = Math.Clamp(cfg.Width, 100, 100000);
+            sheetHeight = Math.Clamp(cfg.Height, 100, 100000);
+        }
+
+        _canvasWorldLeft = 0;
+        _canvasWorldTop = 0;
+        _canvasWorldWidth = sheetWidth;
+        _canvasWorldHeight = sheetHeight;
+
+        double contentLeft = Math.Max(0, (sheetWidth - stackWidth) / 2.0);
+        double contentTop = Math.Max(0, (sheetHeight - stackHeight) / 2.0);
+        double y = contentTop;
+        for (int i = 0; i < Pages.Count && i < pageWidths.Length; i++)
+        {
+            Pages[i].CanvasX = contentLeft + (stackWidth - pageWidths[i]) / 2.0;
+            Pages[i].CanvasY = y;
+            y += pageHeights[i] + CanvasPageGapPoints;
+        }
+
+        _canvasPage0X = Pages.Count > 0 ? Pages[0].CanvasX : 0;
+        _canvasPage0Y = Pages.Count > 0 ? Pages[0].CanvasY : 0;
+    }
+
+    private void RemapCanvasInkToNewLayout(
+        double oldLeft, double oldTop, double oldWidth, double oldHeight,
+        double oldPage0X, double oldPage0Y)
+    {
+        if (oldWidth <= 0 || oldHeight <= 0) return;
+        if (!_inkByPage.TryGetValue(CanvasPageIndex, out var strokes) || strokes.Count == 0) return;
+        if (Pages.Count == 0) return;
+
+        double newWidth = _canvasWorldWidth;
+        double newHeight = _canvasWorldHeight;
+        double newPage0X = Pages[0].CanvasX;
+        double newPage0Y = Pages[0].CanvasY;
+
+        foreach (var stroke in strokes)
+        {
+            for (int i = 0; i < stroke.X.Count; i++)
+            {
+                double worldX = oldLeft + stroke.X[i] * oldWidth - oldPage0X + newPage0X;
+                double worldY = oldTop + stroke.Y[i] * oldHeight - oldPage0Y + newPage0Y;
+                stroke.X[i] = (worldX - _canvasWorldLeft) / newWidth;
+                stroke.Y[i] = (worldY - _canvasWorldTop) / newHeight;
+            }
+            stroke.Thickness = stroke.Thickness * oldWidth / newWidth;
+        }
+    }
 
     private void ClearPageSurface()
     {
@@ -402,8 +669,10 @@ public sealed partial class PdfViewerControl : UserControl
 
         _pageBitmaps.Clear();
         InkOverlay.Children.Clear();
+        _canvasInkSurface = null;
         _pageCanvases.Clear();
         _pageOffsets.Clear();
+        _pageLefts.Clear();
         _pagePointWidths.Clear();
         _pagePointHeights.Clear();
         _pageRenderedScales.Clear();
@@ -419,14 +688,30 @@ public sealed partial class PdfViewerControl : UserControl
 
     private void UpdatePageSurfaceLayout()
     {
-        double maxWidth = 0;
-        for (int i = 0; i < _pageOffsets.Count; i++)
-            maxWidth = Math.Max(maxWidth, PageDisplayWidth(i));
+        int count = _pageCanvases.Count;
+        if (_manifest.Canvas.Enabled)
+        {
+            _contentWidth = Math.Max(1, _canvasWorldWidth * _zoom);
+            _contentHeight = Math.Max(1, _canvasWorldHeight * _zoom);
+        }
+        else
+        {
+            double maxWidth = 0;
+            for (int i = 0; i < count; i++)
+                maxWidth = Math.Max(maxWidth, PageDisplayWidth(i));
 
-        _contentWidth = maxWidth + PagePadding * 2;
-        _contentHeight = PagePadding * 2;
-        if (_pageOffsets.Count > 0)
-            _contentHeight += _pageOffsets[^1] + PageDisplayHeight(_pageOffsets.Count - 1);
+            _contentWidth = maxWidth + PagePadding * 2;
+            _contentHeight = PagePadding * 2;
+            double offset = PagePadding;
+            for (int i = 0; i < count; i++)
+            {
+                while (_pageOffsets.Count <= i) _pageOffsets.Add(0);
+                _pageOffsets[i] = offset;
+                offset += _pagePointHeights[i] * _zoom + PageSpacing;
+            }
+            if (count > 0)
+                _contentHeight = offset - PageSpacing + PagePadding;
+        }
 
         PagesPanel.Width = _contentWidth;
         PagesPanel.Height = _contentHeight;
@@ -435,8 +720,27 @@ public sealed partial class PdfViewerControl : UserControl
         InkOverlay.Width = _contentWidth;
         InkOverlay.Height = _contentHeight;
 
-        for (int i = 0; i < _pageCanvases.Count; i++)
+        if (_canvasInkSurface is not null)
         {
+            _canvasInkSurface.Width = _contentWidth;
+            _canvasInkSurface.Height = _contentHeight;
+            Canvas.SetLeft(_canvasInkSurface, 0);
+            Canvas.SetTop(_canvasInkSurface, 0);
+        }
+
+        for (int i = 0; i < count; i++)
+        {
+            while (_pageLefts.Count <= i) _pageLefts.Add(0);
+            if (_manifest.Canvas.Enabled && i < Pages.Count)
+            {
+                _pageOffsets[i] = Pages[i].CanvasY * _zoom;
+                _pageLefts[i] = Pages[i].CanvasX * _zoom;
+            }
+            else if (i < _pagePointWidths.Count)
+            {
+                _pageLefts[i] = Math.Max(0, (_contentWidth - PageDisplayWidth(i)) / 2.0);
+            }
+
             var canvas = _pageCanvases[i];
             canvas.Width = PageDisplayWidth(i);
             canvas.Height = PageDisplayHeight(i);
@@ -449,9 +753,21 @@ public sealed partial class PdfViewerControl : UserControl
     {
         if (_pageOffsets.Count == 0) return;
 
+        bool canvasMode = _manifest.Canvas.Enabled;
         foreach (var region in args.InvalidatedRegions)
         {
             using var ds = sender.CreateDrawingSession(region);
+            if (canvasMode)
+            {
+                ds.FillRectangle(new Windows.Foundation.Rect(0, 0, _contentWidth, _contentHeight), Microsoft.UI.Colors.White);
+                if (!_manifest.Canvas.IsInfinite)
+                {
+                    ds.DrawRectangle(
+                        new Windows.Foundation.Rect(0.5, 0.5, Math.Max(1, _contentWidth - 1), Math.Max(1, _contentHeight - 1)),
+                        Windows.UI.Color.FromArgb(90, 128, 128, 128),
+                        1f);
+                }
+            }
             for (int i = 0; i < _pageOffsets.Count; i++)
             {
                 double top = PageTop(i);
@@ -480,7 +796,8 @@ public sealed partial class PdfViewerControl : UserControl
         int targetIndex = Math.Clamp(oneBasedPage - 1, 0, (int)_document.PageCount - 1);
         _currentPageIndex = targetIndex;
         UpdateToolbarPageDisplay((int)_document.PageCount);
-        PageScrollViewer.ScrollTo(PageScrollViewer.HorizontalOffset, _pageOffsets[targetIndex]);
+        double targetX = _manifest.Canvas.Enabled ? CenterPageX(targetIndex) : PageScrollViewer.HorizontalOffset;
+        ScrollToOffset(targetX, _pageOffsets[targetIndex]);
         PageChanged?.Invoke(this, _currentPageIndex + 1);
     }
 
@@ -579,11 +896,12 @@ public sealed partial class PdfViewerControl : UserControl
     {
         if (_document is null || _document.PageCount == 0) return;
 
+        if (_currentPageIndex < 0 || _currentPageIndex >= _pagePointWidths.Count) return;
         double availableWidth = Math.Max(200, PageScrollViewer.ViewportWidth - 48);
-        using PdfPage page = _document.GetPage((uint)_currentPageIndex);
-        if (page.Size.Width <= 0) return;
+        double pageWidth = _pagePointWidths[_currentPageIndex];
+        if (pageWidth <= 0) return;
 
-        double targetZoomPercent = Math.Clamp((availableWidth / page.Size.Width) * 100.0, ZoomSlider.Minimum, ZoomSlider.Maximum);
+        double targetZoomPercent = Math.Clamp((availableWidth / pageWidth) * 100.0, ZoomSlider.Minimum, ZoomSlider.Maximum);
         ZoomSlider.Value = Math.Round(targetZoomPercent);
     }
 
@@ -604,6 +922,21 @@ public sealed partial class PdfViewerControl : UserControl
             PageScrollViewer.HorizontalOffset,
             offset,
             new ScrollingScrollOptions(ScrollingAnimationMode.Disabled));
+    }
+
+    private void ScrollToOffset(double horizontalOffset, double verticalOffset)
+    {
+        PageScrollViewer.ScrollTo(
+            Math.Max(0, horizontalOffset),
+            Math.Max(0, verticalOffset),
+            new ScrollingScrollOptions(ScrollingAnimationMode.Disabled));
+    }
+
+    private double CenterPageX(int index)
+    {
+        if (index < 0 || index >= _pageLefts.Count) return 0;
+        double x = PageLeft(index) + PageDisplayWidth(index) / 2.0 - PageScrollViewer.ViewportWidth / 2.0;
+        return Math.Clamp(x, 0, Math.Max(0, _contentWidth - PageScrollViewer.ViewportWidth));
     }
 
     private void PageScrollViewer_ViewChanged(ScrollView sender, object args)
@@ -689,12 +1022,14 @@ public sealed partial class PdfViewerControl : UserControl
                         pageIndex = FindUnrenderedPage(lastVisible + 1, lastCached, renderScale);
                     if (pageIndex < 0) break;
 
-                    using PdfPage page = _document.GetPage((uint)pageIndex);
+                    // Render the source page at the size it is shown on screen, so
+                    // every zoom level gets a fresh bitmap at full quality.
+                    using PdfPage page = _document.GetPage((uint)SourcePageFor(pageIndex));
 
                     // Cap the bitmap size. A big page at high zoom can ask for a bitmap
                     // so large that memory runs out, and the page goes black.
-                    double pixelWidth = Math.Max(1, page.Size.Width * renderScale);
-                    double pixelHeight = Math.Max(1, page.Size.Height * renderScale);
+                    double pixelWidth = Math.Max(1, _pagePointWidths[pageIndex] * renderScale);
+                    double pixelHeight = Math.Max(1, _pagePointHeights[pageIndex] * renderScale);
                     double longestSide = Math.Max(pixelWidth, pixelHeight);
                     if (longestSide > MaxRenderSide)
                     {
@@ -836,11 +1171,15 @@ public sealed partial class PdfViewerControl : UserControl
                 (PageScrollViewer.VerticalOffset - _pageOffsets[anchorIndex]) / oldHeight, 0, 1);
         }
 
-        double offset = 0;
-        for (int i = 0; i < _pageOffsets.Count; i++)
+        double anchorXFraction = 0.5;
+        if (_manifest.Canvas.Enabled && anchorIndex < _pageLefts.Count)
         {
-            _pageOffsets[i] = offset;
-            offset += _pagePointHeights[i] * _zoom + PageSpacing;
+            double oldWidth = PageDisplayWidth(anchorIndex);
+            if (oldWidth > 0)
+            {
+                double centerX = PageScrollViewer.HorizontalOffset + PageScrollViewer.ViewportWidth / 2.0;
+                anchorXFraction = Math.Clamp((centerX - PageLeft(anchorIndex)) / oldWidth, 0, 1);
+            }
         }
 
         UpdatePageSurfaceLayout();
@@ -851,7 +1190,11 @@ public sealed partial class PdfViewerControl : UserControl
         PageScrollViewer.UpdateLayout();
 
         double newHeight = PageDisplayHeight(anchorIndex);
-        ScrollToVerticalOffset(_pageOffsets[anchorIndex] + anchorFraction * newHeight);
+        double newX = _manifest.Canvas.Enabled
+            ? PageLeft(anchorIndex) + anchorXFraction * PageDisplayWidth(anchorIndex) - PageScrollViewer.ViewportWidth / 2.0
+            : 0;
+        double maxX = Math.Max(0, _contentWidth - PageScrollViewer.ViewportWidth);
+        ScrollToOffset(Math.Clamp(newX, 0, maxX), _pageOffsets[anchorIndex] + anchorFraction * newHeight);
         UpdatePageIndicator();
 
         // Render the visible pages again at the new on-screen size, once the
@@ -1192,24 +1535,71 @@ public sealed partial class PdfViewerControl : UserControl
 
     private void UpdateInkHitTest()
     {
-        bool active = _document is not null && _inkTool != InkTool.None;
+        bool hitTest = _document is not null;
+        bool showCursor = _document is not null && _inkTool != InkTool.None;
         foreach (var canvas in _pageCanvases)
         {
-            canvas.IsHitTestVisible = active;
+            canvas.IsHitTestVisible = hitTest;
             if (canvas is InkSurface surface)
-                surface.ShowPenCursor = active;
+                surface.ShowPenCursor = showCursor;
+        }
+
+        if (_canvasInkSurface is not null)
+        {
+            _canvasInkSurface.IsHitTestVisible = hitTest;
+            _canvasInkSurface.ShowPenCursor = showCursor;
         }
     }
 
     private void PageCanvas_PointerPressed(object sender, PointerRoutedEventArgs e)
     {
-        if (sender is not Canvas canvas || _inkTool == InkTool.None) return;
+        if (sender is not Canvas canvas) return;
 
         var pointerPoint = e.GetCurrentPoint(canvas);
+        var globalPoint = e.GetCurrentPoint(PageCanvas).Position;
+
+        // Middle mouse button pans the page instead of drawing or dragging.
+        if (pointerPoint.Properties.IsMiddleButtonPressed)
+        {
+            if (_document is null) return;
+            if (_activeCanvas is not null) return;
+            StartPan(e);
+            e.Handled = true;
+            return;
+        }
+
+        // When no ink tool is active, left button drags the page on the canvas.
+        if (_inkTool == InkTool.None)
+        {
+            if (!_manifest.Canvas.Enabled) return;
+            if (!pointerPoint.Properties.IsLeftButtonPressed) return;
+            int idx = PageDisplayIndexAt(globalPoint);
+            if (idx < 0) return;
+            _isDraggingPage = true;
+            _dragDisplayIndex = idx;
+            _dragPagePointer = e.Pointer;
+            _dragStartPointer = globalPoint;
+            _dragStartCanvasX = Pages[idx].CanvasX;
+            _dragStartCanvasY = Pages[idx].CanvasY;
+            _currentPageIndex = idx;
+            canvas.CapturePointer(e.Pointer);
+            e.Handled = true;
+            return;
+        }
+
         if (!pointerPoint.Properties.IsLeftButtonPressed) return;
 
-        int pageIndex = _pageCanvases.IndexOf(canvas);
-        if (pageIndex < 0) return;
+        int pageIndex;
+        if (ReferenceEquals(canvas, _canvasInkSurface))
+        {
+            pageIndex = CanvasPageIndex;
+        }
+        else
+        {
+            int displayIndex = _pageCanvases.IndexOf(canvas);
+            if (displayIndex < 0) return;
+            pageIndex = SourcePageFor(displayIndex);
+        }
 
         // Pen and touch drags are normally claimed by the ScrollViewer for
         // panning, which cancels the stroke after a few pixels. Disable
@@ -1252,6 +1642,20 @@ public sealed partial class PdfViewerControl : UserControl
 
     private void PageCanvas_PointerMoved(object sender, PointerRoutedEventArgs e)
     {
+        if (_isDraggingPage && e.Pointer == _dragPagePointer)
+        {
+            var pos = e.GetCurrentPoint(PageCanvas).Position;
+            double dx = (pos.X - _dragStartPointer.X) / _zoom;
+            double dy = (pos.Y - _dragStartPointer.Y) / _zoom;
+            Pages[_dragDisplayIndex].CanvasX = Math.Clamp(_dragStartCanvasX + dx, 0, 100000);
+            Pages[_dragDisplayIndex].CanvasY = Math.Clamp(_dragStartCanvasY + dy, 0, 100000);
+
+            UpdatePageSurfaceLayout();
+            PageCanvas.Invalidate();
+            e.Handled = true;
+            return;
+        }
+
         if (sender is not Canvas canvas || !ReferenceEquals(canvas, _activeCanvas)) return;
 
         var position = e.GetCurrentPoint(canvas).Position;
@@ -1283,6 +1687,16 @@ public sealed partial class PdfViewerControl : UserControl
 
     private void PageCanvas_PointerReleased(object sender, PointerRoutedEventArgs e)
     {
+        if (_isDraggingPage && e.Pointer == _dragPagePointer)
+        {
+            _isDraggingPage = false;
+            _dragPagePointer = null;
+            try { if (sender is Canvas c) c.ReleasePointerCapture(e.Pointer); } catch { }
+            _ = SaveManifestAsync();
+            e.Handled = true;
+            return;
+        }
+
         if (sender is not Canvas canvas || !ReferenceEquals(canvas, _activeCanvas)) return;
 
         // Smoothing makes the stored points trail the pen slightly. Add the
@@ -1301,24 +1715,65 @@ public sealed partial class PdfViewerControl : UserControl
         e.Handled = true;
     }
 
-    private void PageCanvas_PointerCanceled(object sender, PointerRoutedEventArgs e) => FinishInkStroke();
+    private void PageCanvas_PointerCanceled(object sender, PointerRoutedEventArgs e)
+    {
+        if (_isDraggingPage && e.Pointer == _dragPagePointer)
+        {
+            _isDraggingPage = false;
+            _dragPagePointer = null;
+            return;
+        }
+        FinishInkStroke();
+    }
 
-    private void PageCanvas_PointerCaptureLost(object sender, PointerRoutedEventArgs e) => FinishInkStroke();
+    private void PageCanvas_PointerCaptureLost(object sender, PointerRoutedEventArgs e)
+    {
+        if (_isDraggingPage && e.Pointer == _dragPagePointer)
+        {
+            _isDraggingPage = false;
+            _dragPagePointer = null;
+            return;
+        }
+        FinishInkStroke();
+    }
 
     private void FinishInkStroke()
     {
-        if (_activeStroke is not null)
+        int actionPageIndex = _activePageIndex;
+        InkStroke? finishedStroke = _activeStroke;
+
+        if (finishedStroke is not null)
         {
             // Rebuild once from the stored points so the finished geometry
             // exactly matches what a page redraw produces later.
             if (_activePath is not null && _activeCanvas is not null)
             {
-                UpdateStrokePath(_activePath, _activeStroke,
+                UpdateStrokePath(_activePath, finishedStroke,
                     InkCanvasWidth(_activeCanvas), InkCanvasHeight(_activeCanvas));
             }
             SaveInk();
         }
 
+        if (finishedStroke is not null && (actionPageIndex >= 0 || actionPageIndex == CanvasPageIndex))
+        {
+            PushUndo(new InkUndoAction
+            {
+                Kind = InkActionKind.AddStroke,
+                PageIndex = actionPageIndex,
+                Stroke = finishedStroke
+            });
+        }
+        else if (_pendingErase.Count > 0 && (actionPageIndex >= 0 || actionPageIndex == CanvasPageIndex))
+        {
+            PushUndo(new InkUndoAction
+            {
+                Kind = InkActionKind.EraseStrokes,
+                PageIndex = actionPageIndex,
+                Removed = new List<(int, InkStroke)>(_pendingErase)
+            });
+        }
+
+        _pendingErase.Clear();
         _activeStroke = null;
         _activePath = null;
         _activeFigure = null;
@@ -1570,16 +2025,20 @@ public sealed partial class PdfViewerControl : UserControl
     {
         for (int i = 0; i < _pageCanvases.Count; i++)
             RedrawPageInk(i);
+        RedrawCanvasInk();
     }
 
-    private void RedrawPageInk(int pageIndex)
+    /// <summary>Draws the ink of the source page shown at a display position.</summary>
+    private void RedrawPageInk(int displayIndex)
     {
-        if (pageIndex < 0 || pageIndex >= _pageCanvases.Count) return;
+        if (displayIndex < 0 || displayIndex >= _pageCanvases.Count) return;
 
-        var canvas = _pageCanvases[pageIndex];
+        var canvas = _pageCanvases[displayIndex];
         canvas.Children.Clear();
 
-        if (!_inkByPage.TryGetValue(pageIndex, out var strokes)) return;
+        // Ink is stored by source page index, so it follows the page when pages move.
+        int sourceIndex = SourcePageFor(displayIndex);
+        if (!_inkByPage.TryGetValue(sourceIndex, out var strokes)) return;
 
         double width = InkCanvasWidth(canvas);
         double height = InkCanvasHeight(canvas);
@@ -1588,6 +2047,511 @@ public sealed partial class PdfViewerControl : UserControl
             var path = AddStrokePath(canvas, stroke);
             UpdateStrokePath(path, stroke, width, height);
         }
+    }
+
+    private void RedrawInkForSourcePage(int sourceIndex)
+    {
+        if (sourceIndex == CanvasPageIndex)
+        {
+            RedrawCanvasInk();
+            return;
+        }
+
+        for (int i = 0; i < _pageCanvases.Count; i++)
+        {
+            if (SourcePageFor(i) == sourceIndex)
+                RedrawPageInk(i);
+        }
+    }
+
+    private void RedrawCanvasInk()
+    {
+        if (_canvasInkSurface is null) return;
+
+        _canvasInkSurface.Children.Clear();
+        if (!_inkByPage.TryGetValue(CanvasPageIndex, out var strokes)) return;
+
+        double width = InkCanvasWidth(_canvasInkSurface);
+        double height = InkCanvasHeight(_canvasInkSurface);
+        foreach (var stroke in strokes)
+        {
+            var path = AddStrokePath(_canvasInkSurface, stroke);
+            UpdateStrokePath(path, stroke, width, height);
+        }
+    }
+
+    // ---------- Page order and page size ----------
+
+    private async void MovePageUp_Click(object sender, RoutedEventArgs e) => await MoveCurrentPageAsync(-1);
+
+    private async void MovePageDown_Click(object sender, RoutedEventArgs e) => await MoveCurrentPageAsync(1);
+
+    private async Task MoveCurrentPageAsync(int delta)
+    {
+        if (_document is null || Pages.Count == 0) return;
+        FinishInkStroke();
+
+        int from = Math.Clamp(_currentPageIndex, 0, Pages.Count - 1);
+        int to = from + delta;
+        if (to < 0 || to >= Pages.Count) return;
+
+        // Swap the two pages in the manifest. The source PDF stays unchanged.
+        (Pages[from], Pages[to]) = (Pages[to], Pages[from]);
+        _currentPageIndex = to;
+        _resetScrollToCurrentPage = true;
+
+        await SaveManifestAsync();
+        await RenderDocumentAsync();
+        PageChanged?.Invoke(this, _currentPageIndex + 1);
+    }
+
+    private async void PageSizeMenuItem_Click(object sender, RoutedEventArgs e)
+    {
+        if (_document is null || Pages.Count == 0 || XamlRoot is null) return;
+        await EditPageSizeAsync(Math.Clamp(_currentPageIndex, 0, Pages.Count - 1));
+    }
+
+    private async Task EditPageSizeAsync(int index)
+    {
+        if (_document is null || Pages.Count == 0 || XamlRoot is null) return;
+        index = Math.Clamp(index, 0, Pages.Count - 1);
+        FinishInkStroke();
+
+        NoteboxPage pageInfo = Pages[index];
+
+        using PdfPage sourcePage = _document.GetPage((uint)pageInfo.SourcePageIndex);
+        double originalWidth = sourcePage.Size.Width;
+        double originalHeight = sourcePage.Size.Height;
+        double currentWidth = pageInfo.Width ?? originalWidth;
+        double currentHeight = pageInfo.Height ?? originalHeight;
+
+        var widthBox = new NumberBox
+        {
+            Header = "Width (points)",
+            Minimum = 36,
+            Maximum = 10000,
+            Value = Math.Round(currentWidth, 1),
+            SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact
+        };
+        var heightBox = new NumberBox
+        {
+            Header = "Height (points)",
+            Minimum = 36,
+            Maximum = 10000,
+            Value = Math.Round(currentHeight, 1),
+            SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact
+        };
+
+        var panel = new StackPanel { Spacing = 10, MinWidth = 260 };
+        panel.Children.Add(new TextBlock
+        {
+            Text = $"Page {index + 1} original size: {originalWidth:0.#} x {originalHeight:0.#} points",
+            TextWrapping = TextWrapping.Wrap,
+            Opacity = 0.7
+        });
+        panel.Children.Add(widthBox);
+        panel.Children.Add(heightBox);
+
+        var dialog = new ContentDialog
+        {
+            Title = "Edit page size",
+            Content = panel,
+            PrimaryButtonText = "Apply",
+            SecondaryButtonText = "Reset to original",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = XamlRoot
+        };
+
+        ContentDialogResult result = await dialog.ShowAsync();
+        if (result == ContentDialogResult.None) return;
+
+        if (result == ContentDialogResult.Secondary)
+        {
+            pageInfo.Width = null;
+            pageInfo.Height = null;
+        }
+        else
+        {
+            double width = double.IsNaN(widthBox.Value) ? currentWidth : Math.Clamp(widthBox.Value, 36, 10000);
+            double height = double.IsNaN(heightBox.Value) ? currentHeight : Math.Clamp(heightBox.Value, 36, 10000);
+            pageInfo.Width = width;
+            pageInfo.Height = height;
+        }
+
+        _currentPageIndex = index;
+        _resetScrollToCurrentPage = true;
+
+        await SaveManifestAsync();
+        await RenderDocumentAsync();
+    }
+
+    private async void CanvasSettingsMenuItem_Click(object sender, RoutedEventArgs e)
+    {
+        if (_document is null || Pages.Count == 0 || XamlRoot is null) return;
+        FinishInkStroke();
+
+        var cfg = _manifest.Canvas;
+        bool currentlyFixed = cfg.Enabled && !cfg.IsInfinite;
+
+        var infinite = new RadioButton { Content = "Infinite canvas (blank canvas around the pages)" };
+        var fixedSize = new RadioButton { Content = "Fixed size canvas (blank canvas with an exact size)" };
+
+        var widthBox = new NumberBox
+        {
+            Header = "Canvas width (points)",
+            Minimum = 100,
+            Maximum = 100000,
+            Value = Math.Clamp(cfg.Enabled && !cfg.IsInfinite ? cfg.Width : App.Settings.Current.CanvasWidth, 100, 100000),
+            SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact,
+            IsEnabled = currentlyFixed
+        };
+        var heightBox = new NumberBox
+        {
+            Header = "Canvas height (points)",
+            Minimum = 100,
+            Maximum = 100000,
+            Value = Math.Clamp(cfg.Enabled && !cfg.IsInfinite ? cfg.Height : App.Settings.Current.CanvasHeight, 100, 100000),
+            SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact,
+            IsEnabled = currentlyFixed
+        };
+
+        void SyncFixedBoxes()
+        {
+            bool isFixed = fixedSize.IsChecked == true;
+            widthBox.IsEnabled = isFixed;
+            heightBox.IsEnabled = isFixed;
+        }
+        infinite.Checked += (_, _) => SyncFixedBoxes();
+        fixedSize.Checked += (_, _) => SyncFixedBoxes();
+
+        if (cfg.Enabled && !cfg.IsInfinite)
+            fixedSize.IsChecked = true;
+        else
+            infinite.IsChecked = true;
+
+        var panel = new StackPanel { Spacing = 10, MinWidth = 300 };
+        panel.Children.Add(new TextBlock
+        {
+            Text = "Choose how large the blank canvas around the pages should be.",
+            TextWrapping = TextWrapping.Wrap,
+            Opacity = 0.7
+        });
+        panel.Children.Add(infinite);
+        panel.Children.Add(fixedSize);
+        panel.Children.Add(widthBox);
+        panel.Children.Add(heightBox);
+
+        var dialog = new ContentDialog
+        {
+            Title = "Canvas size",
+            Content = panel,
+            PrimaryButtonText = "Apply",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = XamlRoot
+        };
+
+        ContentDialogResult result = await dialog.ShowAsync();
+        if (result != ContentDialogResult.Primary) return;
+
+        if (fixedSize.IsChecked == true)
+        {
+            double width = double.IsNaN(widthBox.Value) ? cfg.Width : Math.Clamp(widthBox.Value, 100, 100000);
+            double height = double.IsNaN(heightBox.Value) ? cfg.Height : Math.Clamp(heightBox.Value, 100, 100000);
+            _manifest.Canvas = new NoteboxCanvas { Enabled = true, IsInfinite = false, Width = width, Height = height };
+        }
+        else
+        {
+            _manifest.Canvas = new NoteboxCanvas { Enabled = true, IsInfinite = true };
+        }
+
+        _resetScrollToCurrentPage = true;
+        await SaveManifestAsync();
+        await RenderDocumentAsync();
+    }
+
+    private async void StandardCanvasMenuItem_Click(object sender, RoutedEventArgs e)
+    {
+        if (_document is null || Pages.Count == 0 || XamlRoot is null) return;
+        FinishInkStroke();
+
+        var dialog = new ContentDialog
+        {
+            Title = "Use standard PDF",
+            Content = "Turn off the blank canvas and show the pages like a normal PDF reader? Canvas ink will no longer be shown.",
+            PrimaryButtonText = "Turn off canvas",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = XamlRoot
+        };
+
+        ContentDialogResult result = await dialog.ShowAsync();
+        if (result != ContentDialogResult.Primary) return;
+
+        _manifest.Canvas = new NoteboxCanvas { Enabled = false };
+        _resetScrollToCurrentPage = true;
+        await SaveManifestAsync();
+        await RenderDocumentAsync();
+    }
+
+    private void StartPan(PointerRoutedEventArgs e)
+    {
+        if (_document is null) return;
+        if (_activeCanvas is not null) return;
+        _isPanning = true;
+        _panPointer = e.Pointer;
+        _panStartHorizontal = PageScrollViewer.HorizontalOffset;
+        _panStartVertical = PageScrollViewer.VerticalOffset;
+        _panStartPoint = e.GetCurrentPoint(PageScrollViewer).Position;
+        try { PageScrollViewer.CapturePointer(e.Pointer); } catch { }
+    }
+
+    private void UpdatePan(PointerRoutedEventArgs e)
+    {
+        if (!_isPanning || e.Pointer != _panPointer) return;
+        var pos = e.GetCurrentPoint(PageScrollViewer).Position;
+        double dx = pos.X - _panStartPoint.X;
+        double dy = pos.Y - _panStartPoint.Y;
+        ScrollToOffset(_panStartHorizontal - dx, _panStartVertical - dy);
+    }
+
+    private void EndPan(Pointer pointer)
+    {
+        if (pointer != _panPointer) return;
+        _isPanning = false;
+        _panPointer = null;
+        try { PageScrollViewer.ReleasePointerCapture(pointer); } catch { }
+    }
+
+    private void PageScrollViewer_PanPressed(object sender, PointerRoutedEventArgs e)
+    {
+        var pt = e.GetCurrentPoint(PageScrollViewer);
+        if (!pt.Properties.IsMiddleButtonPressed) return;
+        StartPan(e);
+        e.Handled = true;
+    }
+
+    private void PageScrollViewer_PanMoved(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_isPanning || e.Pointer != _panPointer) return;
+        UpdatePan(e);
+        e.Handled = true;
+    }
+
+    private void PageScrollViewer_PanReleased(object sender, PointerRoutedEventArgs e)
+    {
+        if (e.Pointer != _panPointer) return;
+        EndPan(e.Pointer);
+        e.Handled = true;
+    }
+
+    private void PageScrollViewer_PanCanceled(object sender, PointerRoutedEventArgs e)
+    {
+        EndPan(e.Pointer);
+    }
+
+    private void PageScrollViewer_PanCaptureLost(object sender, PointerRoutedEventArgs e)
+    {
+        EndPan(e.Pointer);
+    }
+
+    private void PageCanvas_PanPressed(object sender, PointerRoutedEventArgs e)
+    {
+        var pt = e.GetCurrentPoint(PageCanvas);
+        if (!pt.Properties.IsMiddleButtonPressed) return;
+        StartPan(e);
+        e.Handled = true;
+    }
+
+    private void PageCanvas_PanMoved(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_isPanning || e.Pointer != _panPointer) return;
+        UpdatePan(e);
+        e.Handled = true;
+    }
+
+    private void PageCanvas_PanReleased(object sender, PointerRoutedEventArgs e)
+    {
+        if (e.Pointer != _panPointer) return;
+        EndPan(e.Pointer);
+        e.Handled = true;
+    }
+
+    private void PageCanvas_PanCanceled(object sender, PointerRoutedEventArgs e)
+    {
+        EndPan(e.Pointer);
+    }
+
+    private void PageCanvas_PanCaptureLost(object sender, PointerRoutedEventArgs e)
+    {
+        EndPan(e.Pointer);
+    }
+
+    private void ShowPageContextMenu(FrameworkElement target, int displayIndex, Windows.Foundation.Point position)
+    {
+        var flyout = new MenuFlyout();
+        var sizeItem = new MenuFlyoutItem { Text = "Edit page size..." };
+        sizeItem.Click += (_, _) => _ = EditPageSizeAsync(displayIndex);
+        flyout.Items.Add(sizeItem);
+
+        if (_manifest.Canvas.Enabled)
+        {
+            var posItem = new MenuFlyoutItem { Text = "Edit page position..." };
+            posItem.Click += (_, _) => _ = EditPagePositionAsync(displayIndex);
+            flyout.Items.Add(posItem);
+        }
+
+        try { flyout.ShowAt(target, position); }
+        catch { flyout.ShowAt(target); }
+    }
+
+    private int PageDisplayIndexAt(Windows.Foundation.Point position)
+    {
+        for (int i = _pageCanvases.Count - 1; i >= 0; i--)
+        {
+            double left = PageLeft(i);
+            double top = PageTop(i);
+            double right = left + PageDisplayWidth(i);
+            double bottom = top + PageDisplayHeight(i);
+            if (position.X >= left && position.X <= right && position.Y >= top && position.Y <= bottom)
+                return i;
+        }
+        return -1;
+    }
+
+    private async void PagePositionMenuItem_Click(object sender, RoutedEventArgs e)
+    {
+        if (_document is null || Pages.Count == 0 || XamlRoot is null) return;
+        await EditPagePositionAsync(Math.Clamp(_currentPageIndex, 0, Pages.Count - 1));
+    }
+
+    private async Task EditPagePositionAsync(int index)
+    {
+        if (_document is null || Pages.Count == 0 || XamlRoot is null) return;
+        if (!_manifest.Canvas.Enabled) return;
+        index = Math.Clamp(index, 0, Pages.Count - 1);
+        FinishInkStroke();
+
+        NoteboxPage pageInfo = Pages[index];
+
+        var xBox = new NumberBox
+        {
+            Header = "X position (points)",
+            Minimum = 0,
+            Maximum = 100000,
+            Value = Math.Round(pageInfo.CanvasX, 1),
+            SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact
+        };
+        var yBox = new NumberBox
+        {
+            Header = "Y position (points)",
+            Minimum = 0,
+            Maximum = 100000,
+            Value = Math.Round(pageInfo.CanvasY, 1),
+            SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact
+        };
+
+        var panel = new StackPanel { Spacing = 10, MinWidth = 260 };
+        panel.Children.Add(xBox);
+        panel.Children.Add(yBox);
+
+        var dialog = new ContentDialog
+        {
+            Title = $"Page {index + 1} position",
+            Content = panel,
+            PrimaryButtonText = "Apply",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = XamlRoot
+        };
+
+        ContentDialogResult result = await dialog.ShowAsync();
+        if (result != ContentDialogResult.Primary) return;
+
+        double x = double.IsNaN(xBox.Value) ? pageInfo.CanvasX : Math.Clamp(xBox.Value, 0, 100000);
+        double y = double.IsNaN(yBox.Value) ? pageInfo.CanvasY : Math.Clamp(yBox.Value, 0, 100000);
+        pageInfo.CanvasX = x;
+        pageInfo.CanvasY = y;
+
+        _currentPageIndex = index;
+        _resetScrollToCurrentPage = true;
+        await SaveManifestAsync();
+        await RenderDocumentAsync();
+    }
+
+    private void PageCanvas_DragPagePressed(object sender, PointerRoutedEventArgs e)
+    {
+        var pt = e.GetCurrentPoint(PageCanvas).Position;
+        var props = e.GetCurrentPoint(PageCanvas).Properties;
+
+        if (!_manifest.Canvas.Enabled) return;
+        if (_inkTool != InkTool.None) return;
+        if (!props.IsLeftButtonPressed) return;
+
+        int dragIdx = PageDisplayIndexAt(pt);
+        if (dragIdx < 0) return;
+
+        _isDraggingPage = true;
+        _dragDisplayIndex = dragIdx;
+        _dragPagePointer = e.Pointer;
+        _dragStartPointer = pt;
+        _dragStartCanvasX = Pages[dragIdx].CanvasX;
+        _dragStartCanvasY = Pages[dragIdx].CanvasY;
+        _currentPageIndex = dragIdx;
+        PageCanvas.CapturePointer(e.Pointer);
+        e.Handled = true;
+    }
+
+    private void PageCanvas_DragPageMoved(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_isDraggingPage || e.Pointer != _dragPagePointer) return;
+
+        var pos = e.GetCurrentPoint(PageCanvas).Position;
+        double dx = (pos.X - _dragStartPointer.X) / _zoom;
+        double dy = (pos.Y - _dragStartPointer.Y) / _zoom;
+        Pages[_dragDisplayIndex].CanvasX = Math.Clamp(_dragStartCanvasX + dx, 0, 100000);
+        Pages[_dragDisplayIndex].CanvasY = Math.Clamp(_dragStartCanvasY + dy, 0, 100000);
+
+        UpdatePageSurfaceLayout();
+        PageCanvas.Invalidate();
+        e.Handled = true;
+    }
+
+    private void PageCanvas_DragPageReleased(object sender, PointerRoutedEventArgs e)
+    {
+        if (e.Pointer != _dragPagePointer) return;
+        _isDraggingPage = false;
+        _dragPagePointer = null;
+        try { PageCanvas.ReleasePointerCapture(e.Pointer); } catch { }
+        _ = SaveManifestAsync();
+        e.Handled = true;
+    }
+
+    private void PageCanvas_DragPageCanceled(object sender, PointerRoutedEventArgs e)
+    {
+        if (e.Pointer != _dragPagePointer) return;
+        _isDraggingPage = false;
+        _dragPagePointer = null;
+    }
+
+    private void PageCanvas_DragPageCaptureLost(object sender, PointerRoutedEventArgs e)
+    {
+        if (e.Pointer != _dragPagePointer) return;
+        _isDraggingPage = false;
+        _dragPagePointer = null;
+    }
+
+    private void PageCanvas_RightTapped(object sender, Microsoft.UI.Xaml.Input.RightTappedRoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement target) return;
+        Windows.Foundation.Point localPos = e.GetPosition(target);
+        Windows.Foundation.Point globalPos = (ReferenceEquals(sender, PageCanvas)) ? localPos : e.GetPosition(PageCanvas);
+        int idx = PageDisplayIndexAt(globalPos);
+        if (idx < 0) return;
+        _currentPageIndex = idx;
+        ShowPageContextMenu(target, idx, localPos);
+        e.Handled = true;
     }
 
     private void EraseInkAt(Canvas canvas, int pageIndex, Windows.Foundation.Point position)
@@ -1601,14 +2565,128 @@ public sealed partial class PdfViewerControl : UserControl
         double radiusX = EraserRadiusPx / width;
         double radiusY = EraserRadiusPx / height;
 
-        int removed = strokes.RemoveAll(stroke => StrokeHit(stroke, x, y, radiusX, radiusY));
+        int removed = 0;
+        for (int i = strokes.Count - 1; i >= 0; i--)
+        {
+            if (!StrokeHit(strokes[i], x, y, radiusX, radiusY)) continue;
+            _pendingErase.Add((i, strokes[i]));
+            strokes.RemoveAt(i);
+            removed++;
+        }
         if (removed == 0) return;
 
         if (strokes.Count == 0)
             _inkByPage.Remove(pageIndex);
 
-        RedrawPageInk(pageIndex);
+        RedrawInkForSourcePage(pageIndex);
         SaveInk();
+    }
+
+    // ---------- Ink undo and redo ----------
+
+    private void UndoButton_Click(object sender, RoutedEventArgs e) => UndoInk();
+
+    private void RedoButton_Click(object sender, RoutedEventArgs e) => RedoInk();
+
+    private void Root_KeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key != VirtualKey.Z && e.Key != VirtualKey.Y) return;
+
+        var ctrlState = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control);
+        if (!ctrlState.HasFlag(CoreVirtualKeyStates.Down)) return;
+
+        // Leave Ctrl+Z and Ctrl+Y to text boxes so the notes box keeps its own undo.
+        if (XamlRoot is not null && FocusManager.GetFocusedElement(XamlRoot) is TextBox or PasswordBox)
+            return;
+
+        bool shiftDown = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift)
+            .HasFlag(CoreVirtualKeyStates.Down);
+
+        if (e.Key == VirtualKey.Y || shiftDown)
+            RedoInk();
+        else
+            UndoInk();
+        e.Handled = true;
+    }
+
+    private void UndoInk()
+    {
+        FinishInkStroke();
+        if (_undoStack.Count == 0) return;
+
+        InkUndoAction action = _undoStack[^1];
+        _undoStack.RemoveAt(_undoStack.Count - 1);
+        ApplyInkAction(action, undo: true);
+        _redoStack.Add(action);
+        UpdateUndoRedoButtons();
+        SaveInk();
+    }
+
+    private void RedoInk()
+    {
+        FinishInkStroke();
+        if (_redoStack.Count == 0) return;
+
+        InkUndoAction action = _redoStack[^1];
+        _redoStack.RemoveAt(_redoStack.Count - 1);
+        ApplyInkAction(action, undo: false);
+        _undoStack.Add(action);
+        UpdateUndoRedoButtons();
+        SaveInk();
+    }
+
+    private void PushUndo(InkUndoAction action)
+    {
+        _undoStack.Add(action);
+        _redoStack.Clear();
+        UpdateUndoRedoButtons();
+    }
+
+    private void ApplyInkAction(InkUndoAction action, bool undo)
+    {
+        int pageIndex = action.PageIndex;
+        if (!_inkByPage.TryGetValue(pageIndex, out var strokes))
+        {
+            strokes = new List<InkStroke>();
+            _inkByPage[pageIndex] = strokes;
+        }
+
+        if (action.Kind == InkActionKind.AddStroke && action.Stroke is not null)
+        {
+            if (undo)
+                strokes.Remove(action.Stroke);
+            else
+                strokes.Add(action.Stroke);
+        }
+        else if (action.Kind == InkActionKind.EraseStrokes)
+        {
+            if (undo)
+            {
+                // Removed strokes were recorded from the end of the list, so
+                // insert them back in reverse order to restore their positions.
+                for (int i = action.Removed.Count - 1; i >= 0; i--)
+                {
+                    var (index, stroke) = action.Removed[i];
+                    strokes.Insert(Math.Clamp(index, 0, strokes.Count), stroke);
+                }
+            }
+            else
+            {
+                foreach (var (_, stroke) in action.Removed)
+                    strokes.Remove(stroke);
+            }
+        }
+
+        if (strokes.Count == 0)
+            _inkByPage.Remove(pageIndex);
+
+        RedrawInkForSourcePage(pageIndex);
+    }
+
+    private void UpdateUndoRedoButtons()
+    {
+        UndoButton.IsEnabled = _undoStack.Count > 0;
+        RedoButton.IsEnabled = _redoStack.Count > 0;
     }
 
     private static bool StrokeHit(InkStroke stroke, double x, double y, double radiusX, double radiusY)
@@ -1673,6 +2751,20 @@ internal enum InkTool
     None,
     Pencil,
     Eraser
+}
+
+internal enum InkActionKind
+{
+    AddStroke,
+    EraseStrokes
+}
+
+internal sealed class InkUndoAction
+{
+    public InkActionKind Kind { get; init; }
+    public int PageIndex { get; init; }
+    public InkStroke? Stroke { get; init; }
+    public List<(int Index, InkStroke Stroke)> Removed { get; init; } = new();
 }
 
 public sealed class InkStroke

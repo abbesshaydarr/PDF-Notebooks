@@ -31,6 +31,12 @@ public sealed partial class SettingsPage : UserControl
 
             SelectComboByTag(ThemeComboBox, s.Theme);
             SelectComboByTag(DefaultZoomComboBox, s.DefaultZoomPercent.ToString());
+            SelectComboByTag(CanvasModeComboBox, s.CanvasMode);
+            CanvasWidthBox.Value = s.CanvasWidth;
+            CanvasHeightBox.Value = s.CanvasHeight;
+            bool isFixed = s.CanvasMode == "Fixed";
+            CanvasWidthBox.IsEnabled = isFixed;
+            CanvasHeightBox.IsEnabled = isFixed;
 
             StoragePathText.Text = StorageService.AppDataFolderPath;
             int nbCount = App.Library.Notebooks.Count;
@@ -102,6 +108,29 @@ public sealed partial class SettingsPage : UserControl
     {
         if (_isLoading) return;
         App.Settings.Current.RememberLastPage = RememberLastPageToggle.IsOn;
+        await App.Settings.SaveAsync();
+    }
+
+    private async void CanvasModeComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_isLoading) return;
+        if (CanvasModeComboBox.SelectedItem is ComboBoxItem item && item.Tag is string mode)
+        {
+            App.Settings.Current.CanvasMode = mode;
+            bool isFixed = mode == "Fixed";
+            CanvasWidthBox.IsEnabled = isFixed;
+            CanvasHeightBox.IsEnabled = isFixed;
+            await App.Settings.SaveAsync();
+        }
+    }
+
+    private async void CanvasSizeBox_ValueChanged(NumberBox sender, NumberBoxValueChangedEventArgs args)
+    {
+        if (_isLoading) return;
+        if (!double.IsNaN(CanvasWidthBox.Value))
+            App.Settings.Current.CanvasWidth = Math.Clamp(CanvasWidthBox.Value, 100, 100000);
+        if (!double.IsNaN(CanvasHeightBox.Value))
+            App.Settings.Current.CanvasHeight = Math.Clamp(CanvasHeightBox.Value, 100, 100000);
         await App.Settings.SaveAsync();
     }
 
