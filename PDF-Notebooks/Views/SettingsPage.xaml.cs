@@ -12,6 +12,7 @@ public sealed partial class SettingsPage : UserControl
     private bool _isLoading;
 
     public event EventHandler? BackRequested;
+    public event EventHandler? ExportRequested;
 
     public SettingsPage()
     {
@@ -66,6 +67,11 @@ public sealed partial class SettingsPage : UserControl
     private void BackButton_Click(object sender, RoutedEventArgs e)
     {
         BackRequested?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void ExportPdfButton_Click(object sender, RoutedEventArgs e)
+    {
+        ExportRequested?.Invoke(this, EventArgs.Empty);
     }
 
     private async void FloatingSidebarsToggle_Toggled(object sender, RoutedEventArgs e)

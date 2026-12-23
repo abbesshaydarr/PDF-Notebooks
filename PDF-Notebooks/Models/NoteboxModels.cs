@@ -22,6 +22,9 @@ public sealed class NoteboxManifest
 
     /// <summary>Blank canvas around the PDF pages. Off means standard page flow.</summary>
     public NoteboxCanvas Canvas { get; set; } = new();
+
+    /// <summary>True locks the pages so their positions cannot be edited.</summary>
+    public bool PagesLocked { get; set; }
 }
 
 /// <summary>

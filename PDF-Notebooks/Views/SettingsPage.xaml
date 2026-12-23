@@ -196,6 +196,33 @@
                     </Border>
                 </StackPanel>
 
+                <!-- Export -->
+                <StackPanel Spacing="8">
+                    <TextBlock Text="Export" FontSize="14" FontWeight="SemiBold" Opacity="0.8" />
+                    <Border Background="{ThemeResource AppPanelBrush}"
+                            BorderBrush="{ThemeResource AppCardBorderBrush}"
+                            BorderThickness="1" CornerRadius="8" Padding="16,14">
+                        <Grid ColumnSpacing="16">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Spacing="3" VerticalAlignment="Center">
+                                <TextBlock Text="Export current PDF with annotations" FontSize="14" FontWeight="SemiBold" />
+                                <TextBlock Text="Save the open PDF with all ink annotations, including ink drawn on the blank canvas. Ink on the blank canvas is added around the nearest page."
+                                           FontSize="12" Opacity="0.65" TextWrapping="Wrap" />
+                            </StackPanel>
+                            <Button x:Name="ExportPdfButton" Grid.Column="1" Click="ExportPdfButton_Click"
+                                    VerticalAlignment="Center">
+                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                    <FontIcon Glyph="&#xE74E;" FontSize="13" />
+                                    <TextBlock Text="Export PDF..." />
+                                </StackPanel>
+                            </Button>
+                        </Grid>
+                    </Border>
+                </StackPanel>
+
                 <!-- Library & Storage -->
                 <StackPanel Spacing="8">
                     <TextBlock Text="Library &amp; Storage" FontSize="14" FontWeight="SemiBold" Opacity="0.8" />

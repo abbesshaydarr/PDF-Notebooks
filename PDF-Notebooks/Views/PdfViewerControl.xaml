@@ -89,7 +89,9 @@
                             <MenuFlyoutItem Text="Move page down" Click="MovePageDown_Click" />
                             <MenuFlyoutSeparator />
                             <MenuFlyoutItem Text="Edit page size..." Click="PageSizeMenuItem_Click" />
-                            <MenuFlyoutItem Text="Edit page position..." Click="PagePositionMenuItem_Click" />
+                            <MenuFlyoutItem x:Name="PagePositionFlyoutItem" Text="Edit page position..." Click="PagePositionMenuItem_Click" />
+                            <MenuFlyoutSeparator />
+                            <MenuFlyoutItem Text="Export as PDF with annotations..." Click="ExportPdfMenuItem_Click" />
                         </MenuFlyout>
                     </Button.Flyout>
                 </Button>
@@ -107,6 +109,15 @@
                         </MenuFlyout>
                     </Button.Flyout>
                 </Button>
+
+                <ToggleButton x:Name="PagesLockButton" Padding="8,4" IsEnabled="False"
+                              Checked="PagesLockButton_Changed" Unchecked="PagesLockButton_Changed"
+                              ToolTipService.ToolTip="Lock page positions" AutomationProperties.Name="Lock page positions">
+                    <StackPanel Orientation="Horizontal" Spacing="5">
+                        <FontIcon x:Name="LockButtonIcon" Glyph="&#xE785;" FontSize="12" />
+                        <TextBlock x:Name="LockButtonText" Text="Lock" FontSize="12" VerticalAlignment="Center" />
+                    </StackPanel>
+                </ToggleButton>
 
                 <Rectangle Width="1" Height="18" Fill="Gray" Opacity="0.35" Margin="4,0" />
 

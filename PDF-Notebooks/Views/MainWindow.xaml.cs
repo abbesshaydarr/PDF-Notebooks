@@ -65,6 +65,11 @@ public sealed partial class MainWindow : Window
         Viewer.ShowSectionsRequested += (_, _) => SetDockedSectionsVisible(true);
         Viewer.NotesSaveRequested += async (_, _) => await App.Library.SaveNowAsync();
         Viewer.SettingsRequested += (_, _) => OpenSettings();
+        SettingsView.ExportRequested += async (_, _) =>
+        {
+            SettingsView.Visibility = Visibility.Collapsed;
+            await Viewer.ExportCurrentPdfAsync();
+        };
         App.Settings.SettingsChanged += (_, _) => ApplySettings();
         CurrentSections.CollectionChanged += (_, _) => UpdateEmptySectionsHint();
         Closed += (_, _) => Viewer.FlushNotesSave();
