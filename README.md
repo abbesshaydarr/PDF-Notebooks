@@ -152,14 +152,6 @@ The first launch creates `AppData` next to the built executable (or in the packa
 
 ---
 
-## Install a release build
-Why Windows shows a warning
-
-The app is signed with a self-made test certificate. Windows does not trust this certificate yet, so it warns you. The warning does not mean the app has a virus. It only means Windows cannot check who made the app.
-
-To install the app, trust the certificate first. Do the steps below one time. After that, Windows accepts the app and shows no warning.
-
-The detailed guide is in Releases.
 
 ## Drag and drop reference
 
