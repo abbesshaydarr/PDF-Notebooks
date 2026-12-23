@@ -362,3 +362,4 @@ MigrationBackup/
 # Fody - auto-generated XML schema
 FodyWeavers.xsd
 /PDF-Notebooks/installer.iss
+/PDF-Notebooks/dist/PDF-Notebooks-Setup.exe
