@@ -190,8 +190,10 @@ public sealed partial class MainWindow : Window
             titleBar.InactiveBackgroundColor = background;
             titleBar.ForegroundColor = foreground;
             titleBar.InactiveForegroundColor = inactiveForeground;
-            titleBar.ButtonBackgroundColor = Microsoft.UI.Colors.Transparent;
-            titleBar.ButtonInactiveBackgroundColor = Microsoft.UI.Colors.Transparent;
+            // Match the button area to the title bar. A transparent button background
+            // is drawn white on some Windows builds, which hides the white glyphs.
+            titleBar.ButtonBackgroundColor = background;
+            titleBar.ButtonInactiveBackgroundColor = background;
             titleBar.ButtonForegroundColor = foreground;
             titleBar.ButtonInactiveForegroundColor = inactiveForeground;
             titleBar.ButtonHoverBackgroundColor = hover;

@@ -75,7 +75,7 @@
                         ToolTipService.ToolTip="Zoom" AutomationProperties.Name="Zoom" />
                 <TextBlock x:Name="ZoomText" Text="100%" VerticalAlignment="Center" FontSize="12" Opacity="0.7" Width="38" />
                 <Button x:Name="FitWidthButton" Click="FitWidthButton_Click" Padding="8,4" IsEnabled="False"
-                        Content="Fit" ToolTipService.ToolTip="Fit page to width" AutomationProperties.Name="Fit page to width" />
+                        Content="Fit" ToolTipService.ToolTip="Fit current page to view" AutomationProperties.Name="Fit current page to view" />
 
                 <Button x:Name="PageLayoutButton" Padding="8,4" IsEnabled="False"
                         ToolTipService.ToolTip="Page order and size" AutomationProperties.Name="Page order and size">

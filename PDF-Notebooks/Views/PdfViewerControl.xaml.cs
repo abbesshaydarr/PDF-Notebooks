@@ -62,6 +62,10 @@ public sealed partial class PdfViewerControl : UserControl
     private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _renderTimer;
     private bool _scrollInProgress;
     private bool _pageChangedPending;
+    private const double WheelScrollStep = 200; // screen points per wheel notch
+    private double? _wheelTargetX;
+    private double? _wheelTargetY;
+    private long _wheelLastTick;
     private int _currentPageIndex; // zero-based
     private int _renderVersion;
     private bool _isRenderingPages;
@@ -148,6 +152,8 @@ public sealed partial class PdfViewerControl : UserControl
 
         AddHandler(KeyDownEvent, new KeyEventHandler(Root_KeyDown), true);
 
+        Unloaded += (_, _) => CleanupForClose();
+
         // Middle mouse button (wheel button) drags the page like a hand tool.
         PageScrollViewer.PointerPressed += PageScrollViewer_PanPressed;
         PageScrollViewer.PointerMoved += PageScrollViewer_PanMoved;
@@ -167,6 +173,32 @@ public sealed partial class PdfViewerControl : UserControl
         PageCanvas.PointerReleased += PageCanvas_DragPageReleased;
         PageCanvas.PointerCanceled += PageCanvas_DragPageCanceled;
         PageCanvas.PointerCaptureLost += PageCanvas_DragPageCaptureLost;
+    }
+
+    /// <summary>
+    /// Releases Win2D and PDF resources when the window closes, so nothing
+    /// renders or touches the XAML tree after the window is gone.
+    /// </summary>
+    private void CleanupForClose()
+    {
+        try
+        {
+            _notesSaveTimer.Stop();
+            _renderTimer.Stop();
+            _renderVersion++;
+            _scrollInProgress = false;
+            _isRebuilding = false;
+            _rebuildRequested = false;
+            ClearPageSurface();
+            _sourceStream?.Dispose();
+            _sourceStream = null;
+            _document = null;
+            PageCanvas.RemoveFromVisualTree();
+        }
+        catch
+        {
+            // The window is already closing; a cleanup failure must not crash the app.
+        }
     }
 
     public bool IsListsOpen => ListsToggleButton.IsChecked == true;
@@ -895,29 +927,105 @@ public sealed partial class PdfViewerControl : UserControl
     private void FitWidthButton_Click(object sender, RoutedEventArgs e)
     {
         if (_document is null || _document.PageCount == 0) return;
+        if (_pageOffsets.Count == 0 || _pagePointWidths.Count == 0 || _pagePointHeights.Count == 0) return;
 
-        if (_currentPageIndex < 0 || _currentPageIndex >= _pagePointWidths.Count) return;
-        double availableWidth = Math.Max(200, PageScrollViewer.ViewportWidth - 48);
-        double pageWidth = _pagePointWidths[_currentPageIndex];
-        if (pageWidth <= 0) return;
+        int index = Math.Clamp(_currentPageIndex, 0, _pagePointHeights.Count - 1);
+        double pageWidth = _pagePointWidths[index];
+        double pageHeight = _pagePointHeights[index];
+        double viewportWidth = PageScrollViewer.ViewportWidth;
+        double viewportHeight = PageScrollViewer.ViewportHeight;
+        if (pageWidth <= 0 || pageHeight <= 0 || viewportWidth <= 0 || viewportHeight <= 0) return;
 
-        double targetZoomPercent = Math.Clamp((availableWidth / pageWidth) * 100.0, ZoomSlider.Minimum, ZoomSlider.Maximum);
-        ZoomSlider.Value = Math.Round(targetZoomPercent);
+        // Fit the whole current page into the view: use the smaller of the width
+        // and height scales, so no part of the page is cut off.
+        const double margin = 16;
+        double availableWidth = Math.Max(100, viewportWidth - margin * 2);
+        double availableHeight = Math.Max(100, viewportHeight - margin * 2);
+        double fitPercent = Math.Min(availableWidth / pageWidth, availableHeight / pageHeight) * 100.0;
+        double targetZoomPercent = Math.Clamp(Math.Floor(fitPercent), ZoomSlider.Minimum, ZoomSlider.Maximum);
+
+        _currentPageIndex = index;
+        ZoomSlider.Value = targetZoomPercent;
+
+        // Put the current page in the view. The zoom change keeps the old scroll
+        // position, which can leave the page outside the view on the canvas.
+        CenterPageInView(index);
+    }
+
+    private void CenterPageInView(int index)
+    {
+        if (index < 0 || index >= _pageOffsets.Count) return;
+
+        double viewportWidth = PageScrollViewer.ViewportWidth;
+        double viewportHeight = PageScrollViewer.ViewportHeight;
+        bool canvasMode = _manifest.Canvas.Enabled;
+
+        double targetX = canvasMode
+            ? PageLeft(index) + (PageDisplayWidth(index) - viewportWidth) / 2.0
+            : 0;
+        double targetY = canvasMode
+            ? _pageOffsets[index] + (PageDisplayHeight(index) - viewportHeight) / 2.0
+            : _pageOffsets[index];
+
+        double maxX = Math.Max(0, _contentWidth - viewportWidth);
+        double maxY = Math.Max(0, _contentHeight - viewportHeight);
+        ScrollToOffset(Math.Clamp(targetX, 0, maxX), Math.Clamp(targetY, 0, maxY));
     }
 
     private void PageScrollViewer_PointerWheelChanged(object sender, PointerRoutedEventArgs e)
     {
-        var ctrlState = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control);
-        if (!ctrlState.HasFlag(CoreVirtualKeyStates.Down)) return;
+        var properties = e.GetCurrentPoint(PageScrollViewer).Properties;
+        int delta = properties.MouseWheelDelta;
+        if (delta == 0) return;
 
-        int zoomDelta = e.GetCurrentPoint(PageScrollViewer).Properties.MouseWheelDelta;
-        double zoomStep = zoomDelta > 0 ? 10 : -10;
-        ZoomSlider.Value = Math.Clamp(ZoomSlider.Value + zoomStep, ZoomSlider.Minimum, ZoomSlider.Maximum);
+        var ctrlState = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control);
+        if (ctrlState.HasFlag(CoreVirtualKeyStates.Down))
+        {
+            double zoomStep = delta > 0 ? 10 : -10;
+            ZoomSlider.Value = Math.Clamp(ZoomSlider.Value + zoomStep, ZoomSlider.Minimum, ZoomSlider.Maximum);
+            e.Handled = true;
+            return;
+        }
+
+        if (_document is null) return;
+
+        // One wheel notch always moves the same distance. There is no acceleration
+        // and no scroll animation, so the view moves at a constant, faster speed.
+        double distance = (delta / 120.0) * WheelScrollStep;
+
+        var shiftState = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift);
+        bool horizontal = properties.IsHorizontalMouseWheel || shiftState.HasFlag(CoreVirtualKeyStates.Down);
+
+        long now = Environment.TickCount64;
+        if (_wheelTargetX is null || _wheelTargetY is null || now - _wheelLastTick > 400)
+        {
+            _wheelTargetX = PageScrollViewer.HorizontalOffset;
+            _wheelTargetY = PageScrollViewer.VerticalOffset;
+        }
+        _wheelLastTick = now;
+
+        if (horizontal)
+        {
+            double maxX = Math.Max(0, _contentWidth - PageScrollViewer.ViewportWidth);
+            _wheelTargetX = Math.Clamp(_wheelTargetX.Value - distance, 0, maxX);
+        }
+        else
+        {
+            double maxY = Math.Max(0, _contentHeight - PageScrollViewer.ViewportHeight);
+            _wheelTargetY = Math.Clamp(_wheelTargetY.Value - distance, 0, maxY);
+        }
+
+        PageScrollViewer.ScrollTo(
+            _wheelTargetX.Value,
+            _wheelTargetY.Value,
+            new ScrollingScrollOptions(ScrollingAnimationMode.Disabled));
         e.Handled = true;
     }
 
     private void ScrollToVerticalOffset(double offset)
     {
+        _wheelTargetX = null;
+        _wheelTargetY = null;
         PageScrollViewer.ScrollTo(
             PageScrollViewer.HorizontalOffset,
             offset,
@@ -926,6 +1034,8 @@ public sealed partial class PdfViewerControl : UserControl
 
     private void ScrollToOffset(double horizontalOffset, double verticalOffset)
     {
+        _wheelTargetX = null;
+        _wheelTargetY = null;
         PageScrollViewer.ScrollTo(
             Math.Max(0, horizontalOffset),
             Math.Max(0, verticalOffset),
@@ -1123,11 +1233,31 @@ public sealed partial class PdfViewerControl : UserControl
         if (_document is null || _pageOffsets.Count == 0) return;
 
         int visiblePageIndex = 0;
-        double offset = PageScrollViewer.VerticalOffset;
-        for (int i = 1; i < _pageOffsets.Count; i++)
+        if (_manifest.Canvas.Enabled)
         {
-            if (offset < _pageOffsets[i]) break;
-            visiblePageIndex = i;
+            // On a canvas the view can show blank space above or below the pages.
+            // Use the page nearest to the middle of the view as the current page.
+            double viewCenter = PageScrollViewer.VerticalOffset + PageScrollViewer.ViewportHeight / 2.0;
+            double bestDistance = double.MaxValue;
+            for (int i = 0; i < _pageOffsets.Count; i++)
+            {
+                double pageCenter = _pageOffsets[i] + PageDisplayHeight(i) / 2.0;
+                double distance = Math.Abs(pageCenter - viewCenter);
+                if (distance < bestDistance)
+                {
+                    bestDistance = distance;
+                    visiblePageIndex = i;
+                }
+            }
+        }
+        else
+        {
+            double offset = PageScrollViewer.VerticalOffset;
+            for (int i = 1; i < _pageOffsets.Count; i++)
+            {
+                if (offset < _pageOffsets[i]) break;
+                visiblePageIndex = i;
+            }
         }
 
         if (visiblePageIndex == _currentPageIndex) return;
