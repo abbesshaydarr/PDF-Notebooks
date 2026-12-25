@@ -153,17 +153,6 @@ The first launch creates `AppData` next to the built executable (or in the packa
 ---
 
 
-## Drag and drop reference
-
-| Drag this | Drop on | Result |
-| --- | --- | --- |
-| PDF row | Section header | PDF moves to that section. The stored file stays on disk. |
-| PDF row | Notebook in the notebook list | PDF moves to the first section of that notebook. A section named **General** is created if the notebook has none. |
-| Section header | Notebook in the notebook list | Section moves to that notebook with all its PDFs. |
-| `.pdf` files from Explorer | Section header | Files are copied into storage and added to that section. |
-
----
-
 ## Keyboard and viewer controls
 
 | Control | Action |
