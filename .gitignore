@@ -363,3 +363,7 @@ MigrationBackup/
 FodyWeavers.xsd
 /PDF-Notebooks/installer.iss
 /PDF-Notebooks/dist/PDF-Notebooks-Setup.exe
+
+# Local tool metadata
+.cloud-attachments/
+.freebuff/

@@ -158,6 +158,29 @@
                                     <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Spacing="3" VerticalAlignment="Center">
+                                    <TextBlock Text="Mouse scroll speed" FontSize="14" FontWeight="SemiBold" />
+                                    <TextBlock Text="Fixed distance per mouse wheel notch with no acceleration."
+                                               FontSize="12" Opacity="0.65" TextWrapping="Wrap" />
+                                </StackPanel>
+                                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                                    <Slider x:Name="ScrollSpeedSlider" Width="150" Minimum="120" Maximum="1200"
+                                            StepFrequency="60" Value="480" VerticalAlignment="Center"
+                                            ValueChanged="ScrollSpeedSlider_ValueChanged"
+                                            AutomationProperties.Name="Mouse scroll speed" />
+                                    <TextBlock x:Name="ScrollSpeedText" Text="480 px" Width="56"
+                                               VerticalAlignment="Center" FontSize="12" Opacity="0.75"
+                                               TextAlignment="Right" />
+                                </StackPanel>
+                            </Grid>
+
+                            <Rectangle Height="1" Fill="{ThemeResource AppCardBorderBrush}" Opacity="0.5" />
+
+                            <Grid Padding="16,14" ColumnSpacing="16">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Spacing="3" VerticalAlignment="Center">
                                     <TextBlock Text="Default canvas for new imports" FontSize="14" FontWeight="SemiBold" />
                                     <TextBlock Text="Choose the canvas that new imported PDFs and dropped PDF files start with. Each PDF can still change its own canvas later."
                                                FontSize="12" Opacity="0.65" TextWrapping="Wrap" />

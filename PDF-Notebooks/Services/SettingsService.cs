@@ -66,6 +66,7 @@ public class SettingsService
         Current.CanvasMode = source.CanvasMode is "Standard" or "Infinite" or "Fixed" ? source.CanvasMode : "Infinite";
         Current.CanvasWidth = Math.Clamp(source.CanvasWidth, 100, 100000);
         Current.CanvasHeight = Math.Clamp(source.CanvasHeight, 100, 100000);
+        Current.ScrollStepPx = Math.Clamp(source.ScrollStepPx, 120, 1200);
     }
 
     public async Task SaveAsync()

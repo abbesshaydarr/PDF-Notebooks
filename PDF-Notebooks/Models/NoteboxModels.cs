@@ -46,6 +46,9 @@ public sealed class NoteboxCanvas
 
     /// <summary>Canvas height in PDF points (1/72 inch). Used when IsInfinite is false.</summary>
     public double Height { get; set; } = 1200;
+
+    /// <summary>Canvas background pattern: "Dots", "Grid", "Lines", or "None".</summary>
+    public string Background { get; set; } = "Dots";
 }
 
 public sealed class NoteboxPage

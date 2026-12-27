@@ -55,6 +55,7 @@ public class LibraryService
             foreach (var pdf in section.Pdfs)
             {
                 StorageService.DeletePdfFile(pdf.StoredFileName);
+                StorageService.DeleteInkFile(pdf.Id);
                 PdfSearchService.DeleteIndex(pdf.Id);
             }
 
@@ -93,6 +94,7 @@ public class LibraryService
         foreach (var pdf in section.Pdfs)
         {
             StorageService.DeletePdfFile(pdf.StoredFileName);
+            StorageService.DeleteInkFile(pdf.Id);
             PdfSearchService.DeleteIndex(pdf.Id);
         }
 
@@ -143,6 +145,7 @@ public class LibraryService
     public async Task DeletePdfAsync(Section section, PdfItem pdf)
     {
         StorageService.DeletePdfFile(pdf.StoredFileName);
+        StorageService.DeleteInkFile(pdf.Id);
         PdfSearchService.DeleteIndex(pdf.Id);
         section.Pdfs.Remove(pdf);
         await SaveAsync();

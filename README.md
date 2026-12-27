@@ -66,16 +66,24 @@ PDF-Notebooks.sln
 │  ├─ Assets/app.ico                    App and window icon
 │  ├─ Models/
 │  │  ├─ LibraryModels.cs               Notebook, Section, PdfItem
+│  │  ├─ NoteboxModels.cs               .notebox manifest, canvas, page metadata
+│  │  ├─ PencilPreset.cs                Saved pencil color and size
+│  │  ├─ InkModels.cs                   Ink strokes, undo actions, ink surface
 │  │  └─ AppSettings.cs                 User preferences
 │  ├─ Services/
 │  │  ├─ LibraryService.cs              CRUD over the library, saves after each change
-│  │  ├─ StorageService.cs              PDF copy, library.json load/save
+│  │  ├─ StorageService.cs              PDF copy, ink files, library.json load/save
+│  │  ├─ NoteboxService.cs              .notebox package read/write
+│  │  ├─ PdfSearchService.cs            Full-text PDF extraction and disk cache
+│  │  ├─ PdfExportService.cs            Annotated PDF writer
+│  │  ├─ SearchHelpers.cs               Query matching, snippets, page-map helpers
 │  │  ├─ BackupService.cs               Zip backup and restore
 │  │  └─ SettingsService.cs             settings.json load/save
 │  ├─ Converters/Converters.cs          XAML value converters
 │  ├─ Views/
 │  │  ├─ MainWindow.xaml(.cs)           Three-pane UI and main features
 │  │  ├─ PdfViewerControl.xaml(.cs)     PDF page renderer and notes pane
+│  │  ├─ InkGeometry.cs                 Stroke smoothing, hit-testing, path helpers
 │  │  ├─ SettingsPage.xaml(.cs)         Settings UI
 │  │  ├─ RenameDialog.xaml(.cs)         Shared create/rename dialog
 │  │  └─ SidebarSplitter.cs             Sidebar resize handle
@@ -127,7 +135,7 @@ AppData/
 | Component | Choice |
 | --- | --- |
 | Language | C# (.NET 10) |
-| UI framework | WinUI 3 (Windows App SDK 1.5) |
+| UI framework | WinUI 3 (Windows App SDK 2.7.2) |
 | Architecture pattern | MVVM helpers from CommunityToolkit.Mvvm |
 | PDF rendering | `Windows.Data.Pdf` |
 | Persistence | System.Text.Json |
@@ -145,7 +153,7 @@ AppData/
   - **.NET Desktop Development** workload
   - **Windows application development** workload
   - **.NET 10 SDK**
-- Windows App SDK 1.5 runtime (included in the MSIX dependencies folder for sideloading)
+- Windows App SDK 2.7.2 runtime (bundled for unpackaged runs; MSIX uses the framework package)
 
 ### Build and run the app
 

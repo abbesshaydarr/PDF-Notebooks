@@ -16,6 +16,7 @@ public class AppSettings : ObservableObject
     private string _canvasMode = "Infinite";
     private double _canvasWidth = 1600;
     private double _canvasHeight = 1200;
+    private int _scrollStepPx = 480;
 
     public bool UseFloatingSidebars
     {
@@ -66,5 +67,12 @@ public class AppSettings : ObservableObject
     {
         get => _canvasHeight;
         set => SetProperty(ref _canvasHeight, value);
+    }
+
+    /// <summary>Fixed distance in screen points per mouse wheel notch (no acceleration).</summary>
+    public int ScrollStepPx
+    {
+        get => _scrollStepPx;
+        set => SetProperty(ref _scrollStepPx, value);
     }
 }

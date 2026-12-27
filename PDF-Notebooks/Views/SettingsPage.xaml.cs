@@ -23,7 +23,15 @@ public sealed partial class SettingsPage : UserControl
 
     public SettingsPage()
     {
-        InitializeComponent();
+        _isLoading = true;
+        try
+        {
+            InitializeComponent();
+        }
+        finally
+        {
+            _isLoading = false;
+        }
         RefreshFromSettings();
     }
 
@@ -36,6 +44,8 @@ public sealed partial class SettingsPage : UserControl
             FloatingSidebarsToggle.IsOn = s.UseFloatingSidebars;
             ShowFileSizeToggle.IsOn = s.ShowPdfFileSize;
             RememberLastPageToggle.IsOn = s.RememberLastPage;
+            ScrollSpeedSlider.Value = Math.Clamp(s.ScrollStepPx, 120, 1200);
+            ScrollSpeedText.Text = $"{Math.Clamp(s.ScrollStepPx, 120, 1200)} px";
 
             SelectComboByTag(ThemeComboBox, s.Theme);
             SelectComboByTag(DefaultZoomComboBox, s.DefaultZoomPercent.ToString());
@@ -133,6 +143,16 @@ public sealed partial class SettingsPage : UserControl
     {
         if (_isLoading) return;
         App.Settings.Current.RememberLastPage = RememberLastPageToggle.IsOn;
+        await App.Settings.SaveAsync();
+    }
+
+    private async void ScrollSpeedSlider_ValueChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
+    {
+        int step = (int)Math.Clamp(Math.Round(e.NewValue / 60.0) * 60, 120, 1200);
+        if (ScrollSpeedText is not null)
+            ScrollSpeedText.Text = $"{step} px";
+        if (_isLoading || !IsLoaded) return;
+        App.Settings.Current.ScrollStepPx = step;
         await App.Settings.SaveAsync();
     }
 

@@ -217,6 +217,7 @@ public sealed partial class MainWindow : Window
 
         Viewer.RememberLastPage = s.RememberLastPage;
         Viewer.ApplyDefaultZoom(s.DefaultZoomPercent);
+        Viewer.ApplyScrollStep(s.ScrollStepPx);
         ApplyLayoutMode(s.UseFloatingSidebars);
     }
 
@@ -949,7 +950,7 @@ public sealed partial class MainWindow : Window
                 token.ThrowIfCancellationRequested();
                 if (results.Count >= maxResults) { truncated = true; break; }
 
-                bool metadataMatch = searchInfo && MatchesAll(BuildMetadataText(candidate), terms);
+                bool metadataMatch = searchInfo && SearchHelpers.MatchesAll(SearchHelpers.BuildMetadataText(candidate.Nb, candidate.Section, candidate.Pdf), terms);
                 IReadOnlyList<string> pages = Array.Empty<string>();
                 if (searchText)
                 {
@@ -975,14 +976,14 @@ public sealed partial class MainWindow : Window
                     if (results.Count >= maxResults) { truncated = true; break; }
 
                     string pageText = pages[sourcePage];
-                    if (!MatchesAll(pageText, terms)) continue;
+                    if (!SearchHelpers.MatchesAll(pageText, terms)) continue;
 
                     addedPageHit = true;
-                    sourceToDisplayPage ??= await LoadSourceToDisplayPageMapAsync(candidate.Pdf);
+                    sourceToDisplayPage ??= await SearchHelpers.LoadSourceToDisplayPageMapAsync(candidate.Pdf);
                     int displayPage = sourceToDisplayPage.TryGetValue(sourcePage, out int mapped)
                         ? mapped
                         : sourcePage + 1;
-                    string term = terms.FirstOrDefault(t => ContainsIgnoreCase(pageText, t)) ?? terms[0];
+                    string term = terms.FirstOrDefault(t => SearchHelpers.ContainsIgnoreCase(pageText, t)) ?? terms[0];
                     results.Add(new SearchResultItem
                     {
                         Notebook = candidate.Nb,
@@ -990,7 +991,7 @@ public sealed partial class MainWindow : Window
                         Pdf = candidate.Pdf,
                         SourcePageIndex = sourcePage,
                         PageLabel = $"Page {displayPage}",
-                        Snippet = BuildSnippet(pageText, term)
+                        Snippet = SearchHelpers.BuildSnippet(pageText, term)
                     });
                 }
 
@@ -998,7 +999,7 @@ public sealed partial class MainWindow : Window
 
                 if (searchInfo && metadataMatch && !addedPageHit)
                 {
-                    string term = terms.FirstOrDefault(t => ContainsIgnoreCase(candidate.Pdf.Notes, t)) ?? terms[0];
+                    string term = terms.FirstOrDefault(t => SearchHelpers.ContainsIgnoreCase(candidate.Pdf.Notes, t)) ?? terms[0];
                     results.Add(new SearchResultItem
                     {
                         Notebook = candidate.Nb,
@@ -1008,7 +1009,7 @@ public sealed partial class MainWindow : Window
                         PageLabel = "Title / notes",
                         Snippet = string.IsNullOrEmpty(candidate.Pdf.Notes)
                             ? "Matches title, file name, notebook, or section"
-                            : BuildSnippet(PdfSearchService.NormalizeWhitespace(candidate.Pdf.Notes), term)
+                            : SearchHelpers.BuildSnippet(PdfSearchService.NormalizeWhitespace(candidate.Pdf.Notes), term)
                     });
                 }
             }
@@ -1028,62 +1029,6 @@ public sealed partial class MainWindow : Window
         string status = results.Count == 0 ? "No matches" : $"{results.Count}{(truncated ? "+" : "")} matches";
         if (extractionFailed) status += " · some PDFs could not be read";
         SearchStatusText.Text = status;
-    }
-
-    private static string BuildMetadataText((Notebook Nb, Section Section, PdfItem Pdf) candidate) =>
-        $"{candidate.Nb.Name}\n{candidate.Section.Name}\n{candidate.Pdf.Title}\n{candidate.Pdf.OriginalFileName}\n{candidate.Pdf.Notes ?? string.Empty}";
-
-    private static bool MatchesAll(string? text, string[] terms)
-    {
-        if (string.IsNullOrEmpty(text)) return false;
-        foreach (string term in terms)
-            if (!ContainsIgnoreCase(text, term)) return false;
-        return true;
-    }
-
-    private static bool ContainsIgnoreCase(string? source, string query) =>
-        !string.IsNullOrEmpty(source) && source.Contains(query, StringComparison.OrdinalIgnoreCase);
-
-    private static string BuildSnippet(string text, string term)
-    {
-        if (string.IsNullOrEmpty(text)) return string.Empty;
-        int index = text.IndexOf(term, StringComparison.OrdinalIgnoreCase);
-        if (index < 0)
-            return text.Length <= 160 ? text : text[..160].TrimEnd() + "…";
-
-        int start = Math.Max(0, index - 55);
-        int end = Math.Min(text.Length, index + term.Length + 95);
-        if (start > 0)
-        {
-            int space = text.IndexOf(' ', start);
-            if (space >= 0 && space < index) start = space + 1;
-        }
-        if (end < text.Length)
-        {
-            int space = text.LastIndexOf(' ', end);
-            if (space > index + term.Length) end = space;
-        }
-        string snippet = text[start..end].Trim();
-        return (start > 0 ? "…" : string.Empty) + snippet + (end < text.Length ? "…" : string.Empty);
-    }
-
-    private static async Task<Dictionary<int, int>> LoadSourceToDisplayPageMapAsync(PdfItem pdf)
-    {
-        var map = new Dictionary<int, int>();
-        string path = StorageService.GetPdfFullPath(pdf.StoredFileName);
-        if (!path.EndsWith(NoteboxService.FileExtension, StringComparison.OrdinalIgnoreCase))
-            return map;
-        try
-        {
-            NoteboxManifest manifest = await NoteboxService.ReadManifestAsync(path);
-            for (int i = 0; i < manifest.Pages.Count; i++)
-                map[manifest.Pages[i].SourcePageIndex] = i + 1;
-        }
-        catch
-        {
-            // Fall back to source page order.
-        }
-        return map;
     }
 
     private async void SearchResultsListView_ItemClick(object sender, ItemClickEventArgs e)

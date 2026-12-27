@@ -96,6 +96,21 @@ public static class StorageService
         return File.Exists(path) ? File.ReadAllText(path) : null;
     }
 
+    /// <summary>Deletes the saved ink file for one PDF entry, if it exists.</summary>
+    public static void DeleteInkFile(string pdfId)
+    {
+        try
+        {
+            string path = GetInkFilePath(pdfId);
+            if (File.Exists(path)) File.Delete(path);
+        }
+        catch
+        {
+            // Non-fatal: index update still proceeds even if the ink file
+            // was already missing or locked.
+        }
+    }
+
     public static string PencilsFilePath { get; } = Path.Combine(InkFolderPath, PencilsFileName);
 
     /// <summary>Saves the user's pencils (color and size).</summary>
