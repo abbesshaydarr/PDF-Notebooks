@@ -1,9 +1,15 @@
 using System;
+using System.Collections.Generic;
+using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using PDF_Notebooks.Services;
+using Windows.Storage;
+using Windows.Storage.Pickers;
 using Windows.System;
+using WinRT.Interop;
 
 namespace PDF_Notebooks.Views;
 
@@ -13,6 +19,7 @@ public sealed partial class SettingsPage : UserControl
 
     public event EventHandler? BackRequested;
     public event EventHandler? ExportRequested;
+    public event EventHandler<string>? RestoreBackupRequested;
 
     public SettingsPage()
     {
@@ -43,6 +50,18 @@ public sealed partial class SettingsPage : UserControl
             int nbCount = App.Library.Notebooks.Count;
             int pdfCount = App.Library.Notebooks.Sum(n => n.PdfCount);
             LibrarySummaryText.Text = $"{nbCount} {(nbCount == 1 ? "notebook" : "notebooks")}, {pdfCount} {(pdfCount == 1 ? "PDF" : "PDFs")} stored";
+
+            var backups = BackupService.GetAutomaticBackups();
+            if (backups.Count > 0 && File.Exists(backups[0]))
+            {
+                BackupStatusText.Text = $"Automatic backups kept: {backups.Count}. Latest: {File.GetLastWriteTime(backups[0]):g}.";
+                RestoreLatestButton.IsEnabled = true;
+            }
+            else
+            {
+                BackupStatusText.Text = "No automatic backups yet.";
+                RestoreLatestButton.IsEnabled = false;
+            }
         }
         finally
         {
@@ -151,5 +170,86 @@ public sealed partial class SettingsPage : UserControl
         App.Settings.ResetToDefaults();
         RefreshFromSettings();
         await App.Settings.SaveAsync();
+    }
+
+    private async void BackupNowButton_Click(object sender, RoutedEventArgs e)
+    {
+        var picker = new FileSavePicker
+        {
+            SuggestedFileName = $"pdf-notebooks-backup-{DateTime.Now:yyyyMMdd-HHmmss}"
+        };
+        picker.FileTypeChoices.Add("Backup zip", new List<string> { ".zip" });
+        if (App.MainAppWindow is not null)
+            InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(App.MainAppWindow));
+
+        StorageFile? file = await picker.PickSaveFileAsync();
+        if (file is null) return;
+
+        BackupNowButton.IsEnabled = false;
+        try
+        {
+            await BackupService.CreateBackupAsync(file.Path);
+            await ShowMessageAsync("Backup created", $"Saved to:\n{file.Path}");
+        }
+        catch (Exception ex)
+        {
+            await ShowMessageAsync("Backup failed", ex.Message);
+        }
+        finally
+        {
+            BackupNowButton.IsEnabled = true;
+            RefreshFromSettings();
+        }
+    }
+
+    private async void RestoreFileButton_Click(object sender, RoutedEventArgs e)
+    {
+        var picker = new FileOpenPicker();
+        picker.FileTypeFilter.Add(".zip");
+        if (App.MainAppWindow is not null)
+            InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(App.MainAppWindow));
+
+        StorageFile? file = await picker.PickSingleFileAsync();
+        if (file is null) return;
+
+        await ConfirmAndRestoreAsync(file.Path);
+    }
+
+    private async void RestoreLatestButton_Click(object sender, RoutedEventArgs e)
+    {
+        var backups = BackupService.GetAutomaticBackups();
+        if (backups.Count == 0)
+        {
+            RefreshFromSettings();
+            return;
+        }
+        await ConfirmAndRestoreAsync(backups[0]);
+    }
+
+    private async Task ConfirmAndRestoreAsync(string backupPath)
+    {
+        var dialog = new ContentDialog
+        {
+            Title = "Restore backup?",
+            Content = "All current notebooks, notes, ink and PDFs are replaced by the backup. A safety backup of the current data is saved first.",
+            PrimaryButtonText = "Restore",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Close,
+            XamlRoot = XamlRoot
+        };
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+        RestoreBackupRequested?.Invoke(this, backupPath);
+    }
+
+    private async Task ShowMessageAsync(string title, string message)
+    {
+        var dialog = new ContentDialog
+        {
+            Title = title,
+            Content = message,
+            CloseButtonText = "OK",
+            XamlRoot = XamlRoot
+        };
+        await dialog.ShowAsync();
     }
 }

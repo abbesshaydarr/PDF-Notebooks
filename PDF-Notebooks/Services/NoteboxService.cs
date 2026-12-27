@@ -92,6 +92,19 @@ public static class NoteboxService
         return new NoteboxPackage(manifest, pdfBytes);
     }
 
+    /// <summary>Reads only the manifest from a .notebox package.</summary>
+    public static async Task<NoteboxManifest> ReadManifestAsync(string packageFullPath)
+    {
+        using var fs = new FileStream(packageFullPath, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, useAsync: true);
+        using var zip = new ZipArchive(fs, ZipArchiveMode.Read);
+
+        var manifestEntry = zip.GetEntry(ManifestEntryName);
+        if (manifestEntry is null) return new NoteboxManifest();
+
+        using var manifestStream = manifestEntry.Open();
+        return await JsonSerializer.DeserializeAsync<NoteboxManifest>(manifestStream, JsonOptions) ?? new NoteboxManifest();
+    }
+
     /// <summary>Replaces manifest.json inside an existing .notebox package.</summary>
     public static async Task SaveManifestAsync(string packageFullPath, NoteboxManifest manifest)
     {

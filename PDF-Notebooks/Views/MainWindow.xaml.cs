@@ -1,8 +1,10 @@
 using System;
+using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
 using System.Numerics;
 using System.Runtime.InteropServices;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -12,6 +14,7 @@ using PDF_Notebooks.Services;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Storage;
 using Windows.Storage.Pickers;
+using Windows.System;
 using WinRT.Interop;
 
 namespace PDF_Notebooks.Views;
@@ -27,6 +30,7 @@ public sealed partial class MainWindow : Window
     public ObservableCollection<SearchResultItem> SearchResults { get; } = new();
 
     private Notebook? _selectedNotebook;
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _autoBackupTimer;
     private PdfItem? _draggedPdf;
     private Section? _draggedFromSection;
     private Section? _draggedSection;
@@ -70,6 +74,7 @@ public sealed partial class MainWindow : Window
             SettingsView.Visibility = Visibility.Collapsed;
             await Viewer.ExportCurrentPdfAsync();
         };
+        SettingsView.RestoreBackupRequested += async (_, backupPath) => await RestoreBackupAsync(backupPath);
         App.Settings.SettingsChanged += (_, _) => ApplySettings();
         CurrentSections.CollectionChanged += (_, _) => UpdateEmptySectionsHint();
         Closed += (_, _) => Viewer.FlushNotesSave();
@@ -102,6 +107,57 @@ public sealed partial class MainWindow : Window
         {
             NotebooksListView.SelectedIndex = 0;
         }
+
+        RefreshFilterOptions();
+
+        // Keep automatic backups and refresh them while the app stays open.
+        _ = BackupService.EnsureAutoBackupAsync();
+        _autoBackupTimer = DispatcherQueue.CreateTimer();
+        _autoBackupTimer.Interval = TimeSpan.FromMinutes(10);
+        _autoBackupTimer.Tick += async (_, _) => await BackupService.EnsureAutoBackupAsync();
+        _autoBackupTimer.Start();
+    }
+
+    private async Task RestoreBackupAsync(string backupPath)
+    {
+        SettingsView.Visibility = Visibility.Collapsed;
+        try
+        {
+            Viewer.FlushNotesSave();
+            Viewer.Clear();
+            _viewingPdf = null;
+            await BackupService.RestoreBackupAsync(backupPath);
+
+            App.Settings.Load();
+            await App.Library.InitializeAsync();
+            NotebooksListView.ItemsSource = App.Library.Notebooks;
+            NotebooksListView.SelectedItem = null;
+            if (Notebooks.Count == 0)
+                await App.Library.CreateNotebookAsync("My First Notebook", "#4F8EF7");
+            if (Notebooks.Count > 0)
+                NotebooksListView.SelectedIndex = 0;
+
+            RefreshFilterOptions();
+            ApplySettings();
+            await ShowRestoreDialogAsync("Restore complete",
+                "The backup was restored. Your notebooks, notes, ink and PDFs are back.");
+        }
+        catch (Exception ex)
+        {
+            await ShowRestoreDialogAsync("Restore failed", ex.Message);
+        }
+    }
+
+    private async Task ShowRestoreDialogAsync(string title, string message)
+    {
+        var dialog = new ContentDialog
+        {
+            Title = title,
+            Content = message,
+            CloseButtonText = "OK",
+            XamlRoot = RootGrid.XamlRoot
+        };
+        await dialog.ShowAsync();
     }
 
     // ---------------------------------------------------------------------
@@ -380,7 +436,7 @@ public sealed partial class MainWindow : Window
 
         await App.Library.RenameNotebookAsync(nb, dialog.ResultText);
         if (ReferenceEquals(nb, _selectedNotebook)) CurrentNotebookTitle.Text = nb.Name;
-        RefreshSearchResults();
+        QueueSearch();
     }
 
     private async void NotebookColor_Click(object sender, RoutedEventArgs e)
@@ -648,58 +704,387 @@ public sealed partial class MainWindow : Window
     }
 
     // ---------------------------------------------------------------------
-    // Library search across all notebooks, sections, PDFs & notes
+    // Library full-text search with notebook, section, and scope filters
     // ---------------------------------------------------------------------
 
-    private void SearchBox_TextChanged(object sender, TextChangedEventArgs e)
+    private CancellationTokenSource? _searchCts;
+    private bool _isUpdatingFilters;
+
+    private void SearchBox_TextChanged(object sender, TextChangedEventArgs e) => QueueSearch();
+
+    private void SearchToggleButton_Changed(object sender, RoutedEventArgs e)
     {
-        RefreshSearchResults();
+        bool isOpen = SearchToggleButton.IsChecked == true;
+        SearchPanel.Visibility = isOpen ? Visibility.Visible : Visibility.Collapsed;
+        if (isOpen)
+        {
+            SearchBox.Focus(FocusState.Programmatic);
+            SearchBox.SelectAll();
+        }
+        else
+        {
+            CloseSearch();
+        }
     }
 
-    private void RefreshSearchResults()
+    private void CloseSearch()
     {
-        string query = SearchBox.Text.Trim();
-        if (string.IsNullOrEmpty(query))
+        if (SearchBox.Text.Length > 0)
+            SearchBox.Text = string.Empty; // clears results and shows the sections list again
+        SearchResults.Clear();
+        SearchResultsPanel.Visibility = Visibility.Collapsed;
+        SectionsScrollViewer.Visibility = Visibility.Visible;
+        NoSearchResultsText.Visibility = Visibility.Collapsed;
+        SearchStatusText.Text = string.Empty;
+    }
+
+    private void OpenOrFocusSearch()
+    {
+        // The search box lives in the sections pane, so make sure that pane is visible.
+        if (App.Settings.Current.UseFloatingSidebars)
+        {
+            if (!Viewer.IsListsOpen) Viewer.SetListsOpen(true);
+        }
+        else if (!_dockedSectionsVisible)
+        {
+            SetDockedSectionsVisible(true);
+        }
+
+        SearchToggleButton.IsChecked = true;
+        SearchPanel.Visibility = Visibility.Visible;
+        SearchBox.Focus(FocusState.Programmatic);
+        SearchBox.SelectAll();
+    }
+
+    private void SearchBox_KeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key == VirtualKey.Escape)
+        {
+            SearchToggleButton.IsChecked = false;
+            e.Handled = true;
+        }
+    }
+
+    private void SearchAccelerator_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    {
+        args.Handled = true;
+        if (SettingsView.Visibility == Visibility.Visible) return;
+        OpenOrFocusSearch();
+    }
+
+    private void ListsAccelerator_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    {
+        args.Handled = true;
+        if (SettingsView.Visibility == Visibility.Visible) return;
+        if (App.Settings.Current.UseFloatingSidebars)
+        {
+            Viewer.SetListsOpen(!Viewer.IsListsOpen);
+        }
+        else
+        {
+            bool makeVisible = !(_dockedNotebooksVisible && _dockedSectionsVisible);
+            _dockedNotebooksVisible = makeVisible;
+            _dockedSectionsVisible = makeVisible;
+            ApplyDockedVisibility();
+        }
+    }
+
+    private async void ExportAccelerator_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    {
+        args.Handled = true;
+        if (SettingsView.Visibility == Visibility.Visible) return;
+        await Viewer.ExportCurrentPdfAsync();
+    }
+
+    private async void SaveAccelerator_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    {
+        args.Handled = true;
+        if (SettingsView.Visibility == Visibility.Visible) return;
+        try
+        {
+            Viewer.FlushNotesSave();
+            await App.Library.SaveNowAsync();
+            string? backup = await BackupService.EnsureAutoBackupAsync();
+            await ShowRestoreDialogAsync("Saved",
+                backup is null ? "Your library is saved." : "Your library is saved and a backup copy was made.");
+        }
+        catch (Exception ex)
+        {
+            await ShowRestoreDialogAsync("Save failed", ex.Message);
+        }
+    }
+
+    private void SearchFilter_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_isUpdatingFilters) return;
+        if (ReferenceEquals(sender, NotebookFilterComboBox))
+            RefreshFilterOptions();
+        QueueSearch();
+    }
+
+    private void QueueSearch()
+    {
+        _searchCts?.Cancel();
+        _searchCts?.Dispose();
+        var cts = new CancellationTokenSource();
+        _searchCts = cts;
+        _ = RunSearchAsync(cts.Token);
+    }
+
+    private void RefreshFilterOptions()
+    {
+        _isUpdatingFilters = true;
+        try
+        {
+            string selectedNbId = (NotebookFilterComboBox.SelectedItem as ComboBoxItem)?.Tag as string ?? string.Empty;
+            string selectedSectionId = (SectionFilterComboBox.SelectedItem as ComboBoxItem)?.Tag as string ?? string.Empty;
+
+            NotebookFilterComboBox.Items.Clear();
+            NotebookFilterComboBox.Items.Add(new ComboBoxItem { Content = "All notebooks", Tag = string.Empty });
+            foreach (var nb in Notebooks)
+                NotebookFilterComboBox.Items.Add(new ComboBoxItem { Content = nb.Name, Tag = nb.Id });
+            NotebookFilterComboBox.SelectedIndex = 0;
+            if (selectedNbId.Length > 0)
+            {
+                for (int i = 1; i < NotebookFilterComboBox.Items.Count; i++)
+                {
+                    if (NotebookFilterComboBox.Items[i] is ComboBoxItem item &&
+                        item.Tag is string id && id == selectedNbId)
+                    {
+                        NotebookFilterComboBox.SelectedIndex = i;
+                        break;
+                    }
+                }
+            }
+
+            string currentNbId = (NotebookFilterComboBox.SelectedItem as ComboBoxItem)?.Tag as string ?? string.Empty;
+            Notebook? nbFilter = currentNbId.Length == 0 ? null : Notebooks.FirstOrDefault(n => n.Id == currentNbId);
+
+            SectionFilterComboBox.Items.Clear();
+            SectionFilterComboBox.Items.Add(new ComboBoxItem { Content = "All sections", Tag = string.Empty });
+            IEnumerable<Notebook> notebooksToShow = nbFilter != null ? new[] { nbFilter } : Notebooks;
+            foreach (var nb in notebooksToShow)
+                foreach (var section in nb.Sections)
+                    SectionFilterComboBox.Items.Add(new ComboBoxItem { Content = section.Name, Tag = section.Id });
+            SectionFilterComboBox.SelectedIndex = 0;
+            if (selectedSectionId.Length > 0)
+            {
+                for (int i = 1; i < SectionFilterComboBox.Items.Count; i++)
+                {
+                    if (SectionFilterComboBox.Items[i] is ComboBoxItem item &&
+                        item.Tag is string id && id == selectedSectionId)
+                    {
+                        SectionFilterComboBox.SelectedIndex = i;
+                        break;
+                    }
+                }
+            }
+
+            if (ScopeFilterComboBox.SelectedIndex < 0)
+                ScopeFilterComboBox.SelectedIndex = 0;
+        }
+        finally
+        {
+            _isUpdatingFilters = false;
+        }
+    }
+
+    private async Task RunSearchAsync(CancellationToken token)
+    {
+        string rawQuery = SearchBox.Text.Trim();
+        if (rawQuery.Length == 0)
         {
             SearchResults.Clear();
             SearchResultsPanel.Visibility = Visibility.Collapsed;
             SectionsScrollViewer.Visibility = Visibility.Visible;
             NoSearchResultsText.Visibility = Visibility.Collapsed;
+            SearchStatusText.Text = string.Empty;
             return;
         }
 
+        RefreshFilterOptions();
         SectionsScrollViewer.Visibility = Visibility.Collapsed;
         SearchResultsPanel.Visibility = Visibility.Visible;
-        SearchResults.Clear();
+        SearchStatusText.Text = "Searching...";
 
+        try
+        {
+            await Task.Delay(250, token);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+
+        string[] terms = rawQuery.Split(new[] { ' ', '\t', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+        if (terms.Length == 0) return;
+
+        string scope = (ScopeFilterComboBox.SelectedItem as ComboBoxItem)?.Tag as string ?? "all";
+        string notebookFilterId = (NotebookFilterComboBox.SelectedItem as ComboBoxItem)?.Tag as string ?? string.Empty;
+        string sectionFilterId = (SectionFilterComboBox.SelectedItem as ComboBoxItem)?.Tag as string ?? string.Empty;
+        bool searchText = scope != "info";
+        bool searchInfo = scope != "text";
+
+        var candidates = new List<(Notebook Nb, Section Section, PdfItem Pdf)>();
         foreach (var nb in Notebooks)
         {
+            if (notebookFilterId.Length > 0 && nb.Id != notebookFilterId) continue;
             foreach (var section in nb.Sections)
             {
+                if (sectionFilterId.Length > 0 && section.Id != sectionFilterId) continue;
                 foreach (var pdf in section.Pdfs)
-                {
-                    if (ContainsIgnoreCase(pdf.Title, query) ||
-                        ContainsIgnoreCase(pdf.OriginalFileName, query) ||
-                        ContainsIgnoreCase(pdf.Notes, query) ||
-                        ContainsIgnoreCase(section.Name, query) ||
-                        ContainsIgnoreCase(nb.Name, query))
-                    {
-                        SearchResults.Add(new SearchResultItem
-                        {
-                            Notebook = nb,
-                            Section = section,
-                            Pdf = pdf
-                        });
-                    }
-                }
+                    candidates.Add((nb, section, pdf));
             }
         }
 
-        NoSearchResultsText.Visibility = SearchResults.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        const int maxResults = 200;
+        bool truncated = false;
+        bool extractionFailed = false;
+        var results = new List<SearchResultItem>();
+
+        try
+        {
+            foreach (var candidate in candidates)
+            {
+                token.ThrowIfCancellationRequested();
+                if (results.Count >= maxResults) { truncated = true; break; }
+
+                bool metadataMatch = searchInfo && MatchesAll(BuildMetadataText(candidate), terms);
+                IReadOnlyList<string> pages = Array.Empty<string>();
+                if (searchText)
+                {
+                    try
+                    {
+                        pages = await PdfSearchService.GetPageTextsAsync(candidate.Pdf, token);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        throw;
+                    }
+                    catch
+                    {
+                        extractionFailed = true;
+                    }
+                }
+
+                bool addedPageHit = false;
+                Dictionary<int, int>? sourceToDisplayPage = null;
+                for (int sourcePage = 0; searchText && sourcePage < pages.Count; sourcePage++)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (results.Count >= maxResults) { truncated = true; break; }
+
+                    string pageText = pages[sourcePage];
+                    if (!MatchesAll(pageText, terms)) continue;
+
+                    addedPageHit = true;
+                    sourceToDisplayPage ??= await LoadSourceToDisplayPageMapAsync(candidate.Pdf);
+                    int displayPage = sourceToDisplayPage.TryGetValue(sourcePage, out int mapped)
+                        ? mapped
+                        : sourcePage + 1;
+                    string term = terms.FirstOrDefault(t => ContainsIgnoreCase(pageText, t)) ?? terms[0];
+                    results.Add(new SearchResultItem
+                    {
+                        Notebook = candidate.Nb,
+                        Section = candidate.Section,
+                        Pdf = candidate.Pdf,
+                        SourcePageIndex = sourcePage,
+                        PageLabel = $"Page {displayPage}",
+                        Snippet = BuildSnippet(pageText, term)
+                    });
+                }
+
+                if (results.Count >= maxResults) { truncated = true; break; }
+
+                if (searchInfo && metadataMatch && !addedPageHit)
+                {
+                    string term = terms.FirstOrDefault(t => ContainsIgnoreCase(candidate.Pdf.Notes, t)) ?? terms[0];
+                    results.Add(new SearchResultItem
+                    {
+                        Notebook = candidate.Nb,
+                        Section = candidate.Section,
+                        Pdf = candidate.Pdf,
+                        SourcePageIndex = null,
+                        PageLabel = "Title / notes",
+                        Snippet = string.IsNullOrEmpty(candidate.Pdf.Notes)
+                            ? "Matches title, file name, notebook, or section"
+                            : BuildSnippet(PdfSearchService.NormalizeWhitespace(candidate.Pdf.Notes), term)
+                    });
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+
+        if (token.IsCancellationRequested) return;
+
+        SearchResults.Clear();
+        foreach (var result in results)
+            SearchResults.Add(result);
+
+        NoSearchResultsText.Visibility = results.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        string status = results.Count == 0 ? "No matches" : $"{results.Count}{(truncated ? "+" : "")} matches";
+        if (extractionFailed) status += " · some PDFs could not be read";
+        SearchStatusText.Text = status;
+    }
+
+    private static string BuildMetadataText((Notebook Nb, Section Section, PdfItem Pdf) candidate) =>
+        $"{candidate.Nb.Name}\n{candidate.Section.Name}\n{candidate.Pdf.Title}\n{candidate.Pdf.OriginalFileName}\n{candidate.Pdf.Notes ?? string.Empty}";
+
+    private static bool MatchesAll(string? text, string[] terms)
+    {
+        if (string.IsNullOrEmpty(text)) return false;
+        foreach (string term in terms)
+            if (!ContainsIgnoreCase(text, term)) return false;
+        return true;
     }
 
     private static bool ContainsIgnoreCase(string? source, string query) =>
         !string.IsNullOrEmpty(source) && source.Contains(query, StringComparison.OrdinalIgnoreCase);
+
+    private static string BuildSnippet(string text, string term)
+    {
+        if (string.IsNullOrEmpty(text)) return string.Empty;
+        int index = text.IndexOf(term, StringComparison.OrdinalIgnoreCase);
+        if (index < 0)
+            return text.Length <= 160 ? text : text[..160].TrimEnd() + "…";
+
+        int start = Math.Max(0, index - 55);
+        int end = Math.Min(text.Length, index + term.Length + 95);
+        if (start > 0)
+        {
+            int space = text.IndexOf(' ', start);
+            if (space >= 0 && space < index) start = space + 1;
+        }
+        if (end < text.Length)
+        {
+            int space = text.LastIndexOf(' ', end);
+            if (space > index + term.Length) end = space;
+        }
+        string snippet = text[start..end].Trim();
+        return (start > 0 ? "…" : string.Empty) + snippet + (end < text.Length ? "…" : string.Empty);
+    }
+
+    private static async Task<Dictionary<int, int>> LoadSourceToDisplayPageMapAsync(PdfItem pdf)
+    {
+        var map = new Dictionary<int, int>();
+        string path = StorageService.GetPdfFullPath(pdf.StoredFileName);
+        if (!path.EndsWith(NoteboxService.FileExtension, StringComparison.OrdinalIgnoreCase))
+            return map;
+        try
+        {
+            NoteboxManifest manifest = await NoteboxService.ReadManifestAsync(path);
+            for (int i = 0; i < manifest.Pages.Count; i++)
+                map[manifest.Pages[i].SourcePageIndex] = i + 1;
+        }
+        catch
+        {
+            // Fall back to source page order.
+        }
+        return map;
+    }
 
     private async void SearchResultsListView_ItemClick(object sender, ItemClickEventArgs e)
     {
@@ -708,7 +1093,11 @@ public sealed partial class MainWindow : Window
         if (!ReferenceEquals(_selectedNotebook, result.Notebook))
             NotebooksListView.SelectedItem = result.Notebook;
 
-        await OpenPdfAsync(result.Pdf);
+        if (!ReferenceEquals(_viewingPdf, result.Pdf))
+            await OpenPdfAsync(result.Pdf);
+
+        if (result.SourcePageIndex is int sourcePage)
+            Viewer.NavigateToSourcePage(sourcePage);
     }
 
     // ---------------------------------------------------------------------
@@ -944,5 +1333,8 @@ public sealed class SearchResultItem
     public Notebook Notebook { get; set; } = null!;
     public Section Section { get; set; } = null!;
     public PdfItem Pdf { get; set; } = null!;
-    public string LocationText => $"{Notebook.Name}  ›  {Section.Name}";
+    public int? SourcePageIndex { get; set; }
+    public string PageLabel { get; set; } = "Title / notes";
+    public string Snippet { get; set; } = string.Empty;
+    public string MetaText => $"{Notebook.Name}  ›  {Section.Name}  ·  {PageLabel}";
 }

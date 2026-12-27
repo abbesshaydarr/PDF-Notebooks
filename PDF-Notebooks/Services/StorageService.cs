@@ -31,8 +31,10 @@ public static class StorageService
     private const string AppDataDirName = "AppData";
     private const string PdfsDirName = "Pdfs";
     private const string InkDirName = "Ink";
+    private const string SearchIndexDirName = "SearchIndex";
     private const string PencilsFileName = "pencils.json";
     private const string LibraryFileName = "library.json";
+    private const string LibraryBackupFileName = "library.json.bak";
 
     public static string BaseDir { get; } = AppContext.BaseDirectory;
     public static string AppDataFolderPath { get; } = ResolveAppDataFolderPath();
@@ -57,7 +59,9 @@ public static class StorageService
     }
     public static string PdfsFolderPath { get; } = Path.Combine(AppDataFolderPath, PdfsDirName);
     public static string InkFolderPath { get; } = Path.Combine(AppDataFolderPath, InkDirName);
+    public static string SearchIndexFolderPath { get; } = Path.Combine(AppDataFolderPath, SearchIndexDirName);
     public static string LibraryFilePath { get; } = Path.Combine(AppDataFolderPath, LibraryFileName);
+    public static string LibraryBackupFilePath { get; } = Path.Combine(AppDataFolderPath, LibraryBackupFileName);
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -74,6 +78,7 @@ public static class StorageService
         Directory.CreateDirectory(AppDataFolderPath);
         Directory.CreateDirectory(PdfsFolderPath);
         Directory.CreateDirectory(InkFolderPath);
+        Directory.CreateDirectory(SearchIndexFolderPath);
     }
 
     public static string GetInkFilePath(string pdfId) => Path.Combine(InkFolderPath, pdfId + ".json");
@@ -81,8 +86,7 @@ public static class StorageService
     /// <summary>Saves the freehand ink strokes for one PDF entry.</summary>
     public static void SaveInkFile(string pdfId, string json)
     {
-        Directory.CreateDirectory(InkFolderPath);
-        File.WriteAllText(GetInkFilePath(pdfId), json);
+        WriteAllTextAtomic(GetInkFilePath(pdfId), json);
     }
 
     /// <summary>Returns the saved ink JSON for one PDF entry, or null if it has none.</summary>
@@ -97,8 +101,7 @@ public static class StorageService
     /// <summary>Saves the user's pencils (color and size).</summary>
     public static void SavePencils(IReadOnlyList<PencilPreset> pencils)
     {
-        Directory.CreateDirectory(InkFolderPath);
-        File.WriteAllText(PencilsFilePath, JsonSerializer.Serialize(pencils));
+        WriteAllTextAtomic(PencilsFilePath, JsonSerializer.Serialize(pencils));
     }
 
     /// <summary>Returns the saved pencils, or an empty list if there are none.</summary>
@@ -185,8 +188,9 @@ public static class StorageService
             try
             {
                 // Atomic-ish replace so a crash mid-write never corrupts the real file.
+                // The previous good index is kept in library.json.bak.
                 if (File.Exists(LibraryFilePath))
-                    File.Replace(tmpPath, LibraryFilePath, null);
+                    File.Replace(tmpPath, LibraryFilePath, LibraryBackupFilePath);
                 else
                     File.Move(tmpPath, LibraryFilePath);
             }
@@ -213,27 +217,75 @@ public static class StorageService
         }
     }
 
+    /// <summary>Writes a text file through a temp file, so a crash mid-write keeps the old file.</summary>
+    private static void WriteAllTextAtomic(string path, string content)
+    {
+        string? directory = Path.GetDirectoryName(path);
+        if (!string.IsNullOrEmpty(directory))
+            Directory.CreateDirectory(directory);
+
+        string tmpPath = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            File.WriteAllText(tmpPath, content);
+            if (File.Exists(path))
+                File.Replace(tmpPath, path, null);
+            else
+                File.Move(tmpPath, path);
+        }
+        finally
+        {
+            TryDeleteFile(tmpPath);
+        }
+    }
+
     public static async Task<ObservableCollection<Notebook>> LoadLibraryAsync()
     {
         EnsureFoldersExist();
-        if (!File.Exists(LibraryFilePath))
-            return new ObservableCollection<Notebook>();
 
-        string json = await File.ReadAllTextAsync(LibraryFilePath);
-        if (string.IsNullOrWhiteSpace(json))
-            return new ObservableCollection<Notebook>();
+        string? json = File.Exists(LibraryFilePath) ? await File.ReadAllTextAsync(LibraryFilePath) : null;
+        if (!string.IsNullOrWhiteSpace(json))
+        {
+            try
+            {
+                var list = JsonSerializer.Deserialize<System.Collections.Generic.List<Notebook>>(json, JsonOptions);
+                if (list is not null)
+                    return new ObservableCollection<Notebook>(list);
+            }
+            catch
+            {
+                // Corrupt file: keep a copy, then try the last good index below.
+                try
+                {
+                    string corruptPath = LibraryFilePath + $".corrupt-{DateTime.Now:yyyyMMddHHmmss}.bak";
+                    File.Copy(LibraryFilePath, corruptPath, overwrite: true);
+                }
+                catch
+                {
+                }
+            }
+        }
 
-        try
+        // Fall back to the previous good index kept by the last save.
+        if (File.Exists(LibraryBackupFilePath))
         {
-            var list = JsonSerializer.Deserialize<System.Collections.Generic.List<Notebook>>(json, JsonOptions);
-            return list is null ? new ObservableCollection<Notebook>() : new ObservableCollection<Notebook>(list);
+            try
+            {
+                string backupJson = await File.ReadAllTextAsync(LibraryBackupFilePath);
+                var backupList = JsonSerializer.Deserialize<System.Collections.Generic.List<Notebook>>(backupJson, JsonOptions);
+                if (backupList is not null)
+                {
+                    var restored = new ObservableCollection<Notebook>(backupList);
+                    await SaveLibraryAsync(restored);
+                    return restored;
+                }
+            }
+            catch
+            {
+                // The backup copy is unreadable too: start empty rather than fail.
+            }
         }
-        catch
-        {
-            // Corrupt file: back it up rather than losing data silently.
-            string backupPath = LibraryFilePath + $".corrupt-{DateTime.Now:yyyyMMddHHmmss}.bak";
-            File.Copy(LibraryFilePath, backupPath, overwrite: true);
-            return new ObservableCollection<Notebook>();
-        }
+
+        return new ObservableCollection<Notebook>();
     }
 }

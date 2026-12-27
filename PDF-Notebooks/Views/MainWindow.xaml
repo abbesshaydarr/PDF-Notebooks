@@ -9,6 +9,12 @@
     mc:Ignorable="d">
 
     <Grid x:Name="RootGrid" Background="{ThemeResource AppBackgroundBrush}" SizeChanged="RootGrid_SizeChanged">
+        <Grid.KeyboardAccelerators>
+            <KeyboardAccelerator Key="F" Modifiers="Control" Invoked="SearchAccelerator_Invoked" />
+            <KeyboardAccelerator Key="B" Modifiers="Control" Invoked="ListsAccelerator_Invoked" />
+            <KeyboardAccelerator Key="E" Modifiers="Control" Invoked="ExportAccelerator_Invoked" />
+            <KeyboardAccelerator Key="S" Modifiers="Control" Invoked="SaveAccelerator_Invoked" />
+        </Grid.KeyboardAccelerators>
         <Grid.ColumnDefinitions>
             <ColumnDefinition x:Name="DockedNotebooksColumn" Width="0" />
             <ColumnDefinition x:Name="DockedSectionsColumn" Width="0" />
@@ -150,6 +156,12 @@
                     <TextBlock x:Name="CurrentNotebookTitle" Text="Select a notebook" FontSize="16" FontWeight="SemiBold"
                                VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
                     <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                        <ToggleButton x:Name="SearchToggleButton"
+                                      Padding="6" CornerRadius="16" Background="Transparent" BorderThickness="0"
+                                      Checked="SearchToggleButton_Changed" Unchecked="SearchToggleButton_Changed"
+                                      ToolTipService.ToolTip="Search (Ctrl+F)" AutomationProperties.Name="Search">
+                            <FontIcon Glyph="&#xE721;" FontSize="14" />
+                        </ToggleButton>
                         <Button x:Name="AddSectionButton" Click="AddSectionButton_Click"
                                 Padding="6" CornerRadius="16"
                                 IsEnabled="False"
@@ -170,9 +182,39 @@
                     </StackPanel>
                 </Grid>
 
-                <TextBox x:Name="SearchBox" Grid.Row="1" Margin="12,0,12,8"
-                         PlaceholderText="Search PDFs &amp; notes..."
-                         TextChanged="SearchBox_TextChanged" />
+                <StackPanel x:Name="SearchPanel" Grid.Row="1" Margin="12,0,12,8" Spacing="6" Visibility="Collapsed">
+                    <TextBox x:Name="SearchBox"
+                             PlaceholderText="Search titles, notes, and PDF text..."
+                             TextChanged="SearchBox_TextChanged" KeyDown="SearchBox_KeyDown" />
+                    <Grid ColumnSpacing="6">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <ComboBox x:Name="NotebookFilterComboBox" Grid.Column="0"
+                                  HorizontalAlignment="Stretch" MinWidth="0"
+                                  SelectionChanged="SearchFilter_SelectionChanged"
+                                  ToolTipService.ToolTip="Filter by notebook"
+                                  AutomationProperties.Name="Filter by notebook" />
+                        <ComboBox x:Name="SectionFilterComboBox" Grid.Column="1"
+                                  HorizontalAlignment="Stretch" MinWidth="0"
+                                  SelectionChanged="SearchFilter_SelectionChanged"
+                                  ToolTipService.ToolTip="Filter by section"
+                                  AutomationProperties.Name="Filter by section" />
+                    </Grid>
+                    <ComboBox x:Name="ScopeFilterComboBox"
+                              HorizontalAlignment="Stretch" MinWidth="0"
+                              SelectionChanged="SearchFilter_SelectionChanged"
+                              ToolTipService.ToolTip="What to search"
+                              AutomationProperties.Name="What to search">
+                        <ComboBoxItem Content="Everything" Tag="all" />
+                        <ComboBoxItem Content="PDF text" Tag="text" />
+                        <ComboBoxItem Content="Titles &amp; notes" Tag="info" />
+                    </ComboBox>
+                    <TextBlock x:Name="SearchStatusText"
+                               FontSize="11" Opacity="0.6"
+                               TextTrimming="CharacterEllipsis" />
+                </StackPanel>
 
                 <!-- Sections are rendered as expandable groups; a Section is purely a
                      logical bucket in the index, never an actual folder on disk. -->
@@ -257,14 +299,16 @@
                                     <FontIcon Glyph="&#xEA90;" FontSize="16" Foreground="#E05B4E" VerticalAlignment="Center" />
                                     <StackPanel Grid.Column="1" Spacing="2">
                                         <TextBlock Text="{x:Bind Pdf.Title, Mode=OneWay}" FontSize="13" TextTrimming="CharacterEllipsis" />
-                                        <TextBlock Text="{x:Bind LocationText}" FontSize="11" Opacity="0.6" TextTrimming="CharacterEllipsis" />
+                                        <TextBlock Text="{x:Bind MetaText}" FontSize="11" Opacity="0.6" TextTrimming="CharacterEllipsis" />
+                                        <TextBlock Text="{x:Bind Snippet}" FontSize="11" Opacity="0.78"
+                                                   TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis" />
                                     </StackPanel>
                                 </Grid>
                             </DataTemplate>
                         </ListView.ItemTemplate>
                     </ListView>
-                    <TextBlock x:Name="NoSearchResultsText"
-                               Text="No matching PDFs found"
+                                            <TextBlock x:Name="NoSearchResultsText"
+                               Text="No matches found"
                                FontSize="12" Opacity="0.5"
                                HorizontalAlignment="Center" VerticalAlignment="Top" Margin="12,24"
                                Visibility="Collapsed" />

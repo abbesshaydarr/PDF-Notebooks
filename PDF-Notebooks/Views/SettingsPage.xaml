@@ -223,6 +223,33 @@
                     </Border>
                 </StackPanel>
 
+                <!-- Backup & Restore -->
+                <StackPanel Spacing="8">
+                    <TextBlock Text="Backup &amp; Restore" FontSize="14" FontWeight="SemiBold" Opacity="0.8" />
+                    <Border Background="{ThemeResource AppPanelBrush}"
+                            BorderBrush="{ThemeResource AppCardBorderBrush}"
+                            BorderThickness="1" CornerRadius="8" Padding="16,14">
+                        <StackPanel Spacing="12">
+                            <StackPanel Spacing="3">
+                                <TextBlock Text="Keep your library safe" FontSize="14" FontWeight="SemiBold" />
+                                <TextBlock Text="The app makes an automatic backup of your notebooks, notes, ink and PDFs on startup and every 10 minutes after changes. You can also save a backup file anywhere and restore it later."
+                                           FontSize="12" Opacity="0.65" TextWrapping="Wrap" />
+                                <TextBlock x:Name="BackupStatusText" FontSize="12" Opacity="0.6" TextWrapping="Wrap" />
+                            </StackPanel>
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <Button x:Name="BackupNowButton" Click="BackupNowButton_Click">
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <FontIcon Glyph="&#xE74E;" FontSize="13" />
+                                        <TextBlock Text="Back up now..." />
+                                    </StackPanel>
+                                </Button>
+                                <Button x:Name="RestoreLatestButton" Click="RestoreLatestButton_Click" Content="Restore latest backup" />
+                                <Button x:Name="RestoreFileButton" Click="RestoreFileButton_Click" Content="Restore from file..." />
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+
                 <!-- Library & Storage -->
                 <StackPanel Spacing="8">
                     <TextBlock Text="Library &amp; Storage" FontSize="14" FontWeight="SemiBold" Opacity="0.8" />

@@ -25,7 +25,7 @@
             <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
                 <ToggleButton x:Name="ListsToggleButton" IsChecked="True" Padding="8,4"
                               Checked="ListsToggleButton_Changed" Unchecked="ListsToggleButton_Changed"
-                              ToolTipService.ToolTip="Show or hide notebooks &amp; sections"
+                              ToolTipService.ToolTip="Show or hide notebooks &amp; sections (Ctrl+B)"
                               AutomationProperties.Name="Show or hide notebooks and sections">
                     <StackPanel Orientation="Horizontal" Spacing="6">
                         <FontIcon Glyph="&#xE8A9;" FontSize="13" />
@@ -72,7 +72,7 @@
 
                 <Slider x:Name="ZoomSlider" Width="115" Minimum="50" Maximum="250" Value="100"
                         ValueChanged="ZoomSlider_ValueChanged" VerticalAlignment="Center"
-                        ToolTipService.ToolTip="Zoom" AutomationProperties.Name="Zoom" />
+                        ToolTipService.ToolTip="Zoom (Ctrl+= / Ctrl+- / Ctrl+0)" AutomationProperties.Name="Zoom" />
                 <TextBlock x:Name="ZoomText" Text="100%" VerticalAlignment="Center" FontSize="12" Opacity="0.7" Width="38" />
                 <Button x:Name="FitWidthButton" Click="FitWidthButton_Click" Padding="8,4" IsEnabled="False"
                         Content="Fit" ToolTipService.ToolTip="Fit current page to view" AutomationProperties.Name="Fit current page to view" />
@@ -91,7 +91,8 @@
                             <MenuFlyoutItem Text="Edit page size..." Click="PageSizeMenuItem_Click" />
                             <MenuFlyoutItem x:Name="PagePositionFlyoutItem" Text="Edit page position..." Click="PagePositionMenuItem_Click" />
                             <MenuFlyoutSeparator />
-                            <MenuFlyoutItem Text="Export as PDF with annotations..." Click="ExportPdfMenuItem_Click" />
+                            <MenuFlyoutItem Text="Export as PDF with annotations..." Click="ExportPdfMenuItem_Click"
+                                            ToolTipService.ToolTip="Ctrl+E" />
                         </MenuFlyout>
                     </Button.Flyout>
                 </Button>

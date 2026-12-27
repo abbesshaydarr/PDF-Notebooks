@@ -861,6 +861,20 @@ public sealed partial class PdfViewerControl : UserControl
         SetNavigationEnabled(true);
     }
 
+    /// <summary>Shows the display page that holds the given source PDF page.</summary>
+    public void NavigateToSourcePage(int sourcePageIndex)
+    {
+        if (_document is null || Pages.Count == 0) return;
+
+        int displayIndex = Pages.FindIndex(p => p.SourcePageIndex == sourcePageIndex);
+        if (displayIndex < 0) displayIndex = sourcePageIndex;
+        if (displayIndex < 0 || displayIndex >= Pages.Count) return;
+
+        NavigateToPage(displayIndex + 1);
+        if (_manifest.Canvas.Enabled)
+            CenterPageInView(displayIndex);
+    }
+
     private void NavigateToPage(int oneBasedPage)
     {
         if (_document is null || _document.PageCount == 0 || _pageOffsets.Count == 0) return;
@@ -2734,8 +2748,8 @@ public sealed partial class PdfViewerControl : UserControl
     {
         if (_document is null) throw new InvalidOperationException("No PDF is open.");
 
-        const double exportDpi = 300.0;
-        const double maxSide = 8192.0;
+        const double exportDpi = 1200.0;
+        const double maxSide = 16384.0;
         const double maxPagePoints = 12000.0;
         double baseScale = exportDpi / 72.0;
         var exportPages = new List<PdfExportPage>(Pages.Count);
@@ -2860,57 +2874,75 @@ public sealed partial class PdfViewerControl : UserControl
 
             uint pagePixelWidth = (uint)Math.Max(1, Math.Round(widthPoints * scaleX));
             uint pagePixelHeight = (uint)Math.Max(1, Math.Round(heightPoints * scaleY));
-            var options = new PdfPageRenderOptions
-            {
-                DestinationWidth = pagePixelWidth,
-                DestinationHeight = pagePixelHeight
-            };
-            using var pageStream = new InMemoryRandomAccessStream();
-            await sourcePage.RenderToStreamAsync(pageStream, options);
-            pageStream.Seek(0);
-
             float pageOffsetX = (float)(-boundsMinX * scaleX);
             float pageOffsetY = (float)(-boundsMinY * scaleY);
             float pageWidthPx = (float)(widthPoints * scaleX);
             float pageHeightPx = (float)(heightPoints * scaleY);
 
-            using var pageBitmap = await CanvasBitmap.LoadAsync(PageCanvas, pageStream);
-            using var target = new CanvasRenderTarget(PageCanvas, width, height, 96);
-            using (CanvasDrawingSession ds = target.CreateDrawingSession())
+            byte[] jpegBytes = Array.Empty<byte>();
+            bool rendered = false;
+            uint pageRenderWidth = pagePixelWidth;
+            uint pageRenderHeight = pagePixelHeight;
+            while (!rendered)
             {
-                ds.Clear(Microsoft.UI.Colors.White);
-                ds.DrawImage(pageBitmap, new Windows.Foundation.Rect(pageOffsetX, pageOffsetY, pageWidthPx, pageHeightPx));
-
-                using var strokeStyle = new CanvasStrokeStyle
+                try
                 {
-                    StartCap = CanvasCapStyle.Round,
-                    EndCap = CanvasCapStyle.Round,
-                    LineJoin = CanvasLineJoin.Round
-                };
+                    var options = new PdfPageRenderOptions
+                    {
+                        DestinationWidth = pageRenderWidth,
+                        DestinationHeight = pageRenderHeight
+                    };
+                    using var pageStream = new InMemoryRandomAccessStream();
+                    await sourcePage.RenderToStreamAsync(pageStream, options);
+                    pageStream.Seek(0);
 
-                if (_inkByPage.TryGetValue(pageInfo.SourcePageIndex, out var strokes))
-                {
-                    DrawPageInkForExport(target, ds, strokes,
-                        pageOffsetX, pageOffsetY, pageWidthPx, pageHeightPx, strokeStyle);
+                    using var pageBitmap = await CanvasBitmap.LoadAsync(PageCanvas, pageStream);
+                    using var target = new CanvasRenderTarget(PageCanvas, width, height, 96);
+                    using (CanvasDrawingSession ds = target.CreateDrawingSession())
+                    {
+                        ds.Clear(Microsoft.UI.Colors.White);
+                        ds.DrawImage(pageBitmap, new Windows.Foundation.Rect(pageOffsetX, pageOffsetY, pageWidthPx, pageHeightPx));
+
+                        using var strokeStyle = new CanvasStrokeStyle
+                        {
+                            StartCap = CanvasCapStyle.Round,
+                            EndCap = CanvasCapStyle.Round,
+                            LineJoin = CanvasLineJoin.Round
+                        };
+
+                        if (_inkByPage.TryGetValue(pageInfo.SourcePageIndex, out var strokes))
+                        {
+                            DrawPageInkForExport(target, ds, strokes,
+                                pageOffsetX, pageOffsetY, pageWidthPx, pageHeightPx, strokeStyle);
+                        }
+
+                        if (attachedCanvasStrokes is not null)
+                        {
+                            DrawCanvasInkForExport(target, ds, attachedCanvasStrokes,
+                                pageInfo.CanvasX, pageInfo.CanvasY, boundsMinX, boundsMinY,
+                                scaleX, scaleY, _canvasWorldWidth, _canvasWorldHeight, strokeStyle);
+                        }
+                    }
+
+                    using var jpegStream = new InMemoryRandomAccessStream();
+                    await target.SaveAsync(jpegStream, CanvasBitmapFileFormat.Jpeg, 0.99f);
+                    jpegStream.Seek(0);
+
+                    byte[] bytes = new byte[(int)jpegStream.Size];
+                    using (var reader = new DataReader(jpegStream.GetInputStreamAt(0)))
+                    {
+                        await reader.LoadAsync((uint)bytes.Length);
+                        reader.ReadBytes(bytes);
+                    }
+                    jpegBytes = bytes;
+                    rendered = true;
                 }
-
-                if (attachedCanvasStrokes is not null)
+                catch when (pageRenderWidth > 512 && pageRenderHeight > 512)
                 {
-                    DrawCanvasInkForExport(target, ds, attachedCanvasStrokes,
-                        pageInfo.CanvasX, pageInfo.CanvasY, boundsMinX, boundsMinY,
-                        scaleX, scaleY, _canvasWorldWidth, _canvasWorldHeight, strokeStyle);
+                    // Very high resolutions can fail on some machines; retry smaller.
+                    pageRenderWidth /= 2;
+                    pageRenderHeight /= 2;
                 }
-            }
-
-            using var jpegStream = new InMemoryRandomAccessStream();
-            await target.SaveAsync(jpegStream, CanvasBitmapFileFormat.Jpeg, 0.97f);
-            jpegStream.Seek(0);
-
-            byte[] jpegBytes = new byte[(int)jpegStream.Size];
-            using (var reader = new DataReader(jpegStream.GetInputStreamAt(0)))
-            {
-                await reader.LoadAsync((uint)jpegBytes.Length);
-                reader.ReadBytes(jpegBytes);
             }
 
             exportPages.Add(new PdfExportPage(exportWidthPoints, exportHeightPoints, (int)width, (int)height, jpegBytes));
@@ -3258,14 +3290,35 @@ public sealed partial class PdfViewerControl : UserControl
 
     private void Root_KeyDown(object sender, KeyRoutedEventArgs e)
     {
-        if (e.Key != VirtualKey.Z && e.Key != VirtualKey.Y) return;
-
         var ctrlState = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control);
         if (!ctrlState.HasFlag(CoreVirtualKeyStates.Down)) return;
 
-        // Leave Ctrl+Z and Ctrl+Y to text boxes so the notes box keeps its own undo.
+        // Leave keyboard shortcuts to text boxes while typing (they keep their own undo).
         if (XamlRoot is not null && FocusManager.GetFocusedElement(XamlRoot) is TextBox or PasswordBox)
             return;
+
+        // Zoom shortcuts: Ctrl+= (or numpad +), Ctrl+- (or numpad -), Ctrl+0.
+        int keyCode = (int)e.Key;
+        if (e.Key == VirtualKey.Add || keyCode == 187)
+        {
+            ZoomSlider.Value = Math.Clamp(ZoomSlider.Value + 10, ZoomSlider.Minimum, ZoomSlider.Maximum);
+            e.Handled = true;
+            return;
+        }
+        if (e.Key == VirtualKey.Subtract || keyCode == 189)
+        {
+            ZoomSlider.Value = Math.Clamp(ZoomSlider.Value - 10, ZoomSlider.Minimum, ZoomSlider.Maximum);
+            e.Handled = true;
+            return;
+        }
+        if (e.Key == VirtualKey.Number0)
+        {
+            ZoomSlider.Value = 100;
+            e.Handled = true;
+            return;
+        }
+
+        if (e.Key != VirtualKey.Z && e.Key != VirtualKey.Y) return;
 
         bool shiftDown = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift)
             .HasFlag(CoreVirtualKeyStates.Down);

@@ -53,7 +53,10 @@ public class LibraryService
         // Delete every physical pdf copy that belongs to this notebook first.
         foreach (var section in notebook.Sections)
             foreach (var pdf in section.Pdfs)
+            {
                 StorageService.DeletePdfFile(pdf.StoredFileName);
+                PdfSearchService.DeleteIndex(pdf.Id);
+            }
 
         Notebooks.Remove(notebook);
         await SaveAsync();
@@ -88,7 +91,10 @@ public class LibraryService
     public async Task DeleteSectionAsync(Notebook notebook, Section section)
     {
         foreach (var pdf in section.Pdfs)
+        {
             StorageService.DeletePdfFile(pdf.StoredFileName);
+            PdfSearchService.DeleteIndex(pdf.Id);
+        }
 
         notebook.Sections.Remove(section);
         await SaveAsync();
@@ -137,6 +143,7 @@ public class LibraryService
     public async Task DeletePdfAsync(Section section, PdfItem pdf)
     {
         StorageService.DeletePdfFile(pdf.StoredFileName);
+        PdfSearchService.DeleteIndex(pdf.Id);
         section.Pdfs.Remove(pdf);
         await SaveAsync();
     }
