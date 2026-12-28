@@ -198,54 +198,6 @@
             <ProgressRing x:Name="LoadingRing" IsActive="False" IsHitTestVisible="False"
                           Width="42" Height="42" HorizontalAlignment="Center" VerticalAlignment="Center" />
 
-            <!-- Custom vector tool cursor overlay (pencil, highlighter, eraser, open/closed hand) -->
-            <Canvas x:Name="ToolCursorOverlay" Grid.Column="0" IsHitTestVisible="False" Visibility="Collapsed">
-                <!-- Pencil (tip hotspot at 2, 26) -->
-                <Canvas x:Name="PencilCursorIcon" Width="28" Height="28" Visibility="Collapsed">
-                    <Path Data="M2,26 L4.5,19 L19,4.5 C20.4,3.1 22.6,3.1 24,4.5 L24.5,5 C25.9,6.4 25.9,8.6 24.5,10 L10,24.5 Z"
-                          Fill="#FFF4D6AD" Stroke="#FF18181B" StrokeThickness="1.6" StrokeLineJoin="Round" />
-                    <Path x:Name="PencilCursorBody"
-                          Data="M6.5,17 L17.5,6 L23,11.5 L12,22.5 Z"
-                          Fill="#FF1A1A1A" Stroke="#FF18181B" StrokeThickness="1.2" StrokeLineJoin="Round" />
-                    <Path Data="M17.5,6 L19.5,4 C20.8,2.7 23,2.7 24.3,4 L25,4.7 C26.3,6 26.3,8.2 25,9.5 L23,11.5 Z"
-                          Fill="#FFF28A98" Stroke="#FF18181B" StrokeThickness="1.3" StrokeLineJoin="Round" />
-                    <Path x:Name="PencilCursorTip" Data="M2,26 L3.6,21.5 L6.5,24.4 Z"
-                          Fill="#FF1A1A1A" Stroke="#FF18181B" StrokeThickness="0.8" StrokeLineJoin="Round" />
-                </Canvas>
-
-                <!-- Highlighter (chisel tip hotspot at 2, 26) -->
-                <Canvas x:Name="HighlighterCursorIcon" Width="28" Height="28" Visibility="Collapsed">
-                    <Path x:Name="HighlighterCursorTip" Data="M2,26 L5,19 L10,24 L6,26 Z"
-                          Fill="#FFFACC15" Stroke="#FF18181B" StrokeThickness="1.4" StrokeLineJoin="Round" />
-                    <Path Data="M5,19 L17.5,6.5 C18.8,5.2 20.9,5.2 22.2,6.5 L23.5,7.8 C24.8,9.1 24.8,11.2 23.5,12.5 L11,25 Z"
-                          Fill="#FFF4F4F6" Stroke="#FF18181B" StrokeThickness="1.6" StrokeLineJoin="Round" />
-                    <Path x:Name="HighlighterCursorBand" Data="M12,12 L17.5,6.5 L23.5,12.5 L18,18 Z"
-                          Fill="#FFFACC15" Stroke="#FF18181B" StrokeThickness="1.1" StrokeLineJoin="Round" />
-                </Canvas>
-
-                <!-- Eraser (corner hotspot at 4, 24) -->
-                <Canvas x:Name="EraserCursorIcon" Width="28" Height="28" Visibility="Collapsed">
-                    <Path Data="M3.5,18.5 L13.5,8.5 C14.8,7.2 16.9,7.2 18.2,8.5 L23.5,13.8 C24.8,15.1 24.8,17.2 23.5,18.5 L16,26 L7.5,26 L3.5,22 Z"
-                          Fill="#FFE2E8F0" Stroke="#FF18181B" StrokeThickness="1.6" StrokeLineJoin="Round" />
-                    <Path Data="M3.5,18.5 L10.5,11.5 L17.5,18.5 L10.5,25.5 L7.5,25.5 L3.5,21.5 Z"
-                          Fill="#FFF48A98" Stroke="#FF18181B" StrokeThickness="1.3" StrokeLineJoin="Round" />
-                </Canvas>
-
-                <!-- Open Hand (center hotspot at 13, 13) -->
-                <Canvas x:Name="HandOpenCursorIcon" Width="26" Height="26" Visibility="Collapsed">
-                    <Path Data="M18,11V6A1.5,1.5 0 0,0 15,6V10H14V4A1.5,1.5 0 0,0 11,4V10H10V5A1.5,1.5 0 0,0 7,5V13.5L5.2,11.7A1.6,1.6 0 0,0 2.9,13.9L7.4,19.1A4.5,4.5 0 0,0 10.8,20.7H15.5A4.5,4.5 0 0,0 20,16.2V11A1.5,1.5 0 0,0 18,11Z"
-                          Fill="#FFFFFFFF" Stroke="#FF18181B" StrokeThickness="1.5" StrokeLineJoin="Round" />
-                </Canvas>
-
-                <!-- Closed Grabbing Hand (center hotspot at 13, 13) -->
-                <Canvas x:Name="HandGrabCursorIcon" Width="26" Height="26" Visibility="Collapsed">
-                    <Path Data="M7,12.5 C7,10.8 8.3,9.5 10,9.5 C10.6,9.5 11.1,9.7 11.5,10 C11.9,9.2 12.7,8.7 13.7,8.7 C14.6,8.7 15.4,9.1 15.9,9.8 C16.3,9.5 16.8,9.3 17.4,9.3 C18.8,9.3 20,10.5 20,11.9 V16.2 A4.5,4.5 0 0,1 15.5,20.7 H10.8 A4.5,4.5 0 0,1 7.4,19.1 L4.4,15.6 A1.6,1.6 0 0,1 6.7,13.4 L7,13.7 Z"
-                          Fill="#FFFFFFFF" Stroke="#FF18181B" StrokeThickness="1.5" StrokeLineJoin="Round" />
-                    <Path Data="M10.5,11.5 V14.5 M13.7,10.8 V14.2 M16.9,11.4 V14.5"
-                          Stroke="#FF18181B" StrokeThickness="1.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
-                </Canvas>
-            </Canvas>
-
             <!-- Floating ink toolbar (pencils and eraser) -->
             <Border x:Name="InkToolbar" Grid.Column="0"
                     HorizontalAlignment="Center" VerticalAlignment="Bottom"

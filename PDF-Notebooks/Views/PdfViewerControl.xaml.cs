@@ -92,8 +92,6 @@ public sealed partial class PdfViewerControl : UserControl
     private string _inkColor = "#1A1A1A";
     private string _highlighterColor = "#FACC15";
     private double _highlighterThicknessPx = 18.0;
-    private readonly HashSet<InkSurface> _hoveredSurfaces = new();
-    private Windows.Foundation.Point? _lastCursorPos;
     private Canvas? _activeCanvas;
     private InkPath? _activePath;
     private InkStroke? _activeStroke;
@@ -166,10 +164,6 @@ public sealed partial class PdfViewerControl : UserControl
         PageScrollViewer.AddHandler(
             PointerWheelChangedEvent,
             new PointerEventHandler(PageScrollViewer_PointerWheelChanged),
-            true);
-        PageScrollViewer.AddHandler(
-            PointerMovedEvent,
-            new PointerEventHandler(PageScrollViewer_CursorMoved),
             true);
 
         Unloaded += (_, _) => CleanupForClose();
@@ -658,8 +652,6 @@ public sealed partial class PdfViewerControl : UserControl
         canvas.PointerCanceled += PageCanvas_PointerCanceled;
         canvas.PointerCaptureLost += PageCanvas_PointerCaptureLost;
         canvas.RightTapped += PageCanvas_RightTapped;
-        canvas.PointerEntered += InkSurface_PointerEntered;
-        canvas.PointerExited += InkSurface_PointerExited;
         return canvas;
     }
 
@@ -767,8 +759,6 @@ public sealed partial class PdfViewerControl : UserControl
         InkOverlay.Children.Clear();
         _canvasInkSurface = null;
         _pageCanvases.Clear();
-        _hoveredSurfaces.Clear();
-        HideToolCursorOverlay();
         _pageOffsets.Clear();
         _pageLefts.Clear();
         _pagePointWidths.Clear();
@@ -1212,6 +1202,14 @@ public sealed partial class PdfViewerControl : UserControl
     private async Task RunScheduledPageRenderAsync()
     {
         _renderTimer.Stop();
+        if (_isPanning)
+        {
+            // Do not re-render pages under the cursor while the user pans.
+            // The timer starts again when the pan ends (see EndPan).
+            _scrollInProgress = true;
+            return;
+        }
+
         _scrollInProgress = false;
 
         if (_pageChangedPending)
@@ -1263,13 +1261,18 @@ public sealed partial class PdfViewerControl : UserControl
                     int firstCached = Math.Max(0, firstVisible - 1);
                     int lastCached = Math.Min(_pageOffsets.Count - 1, lastVisible + 1);
 
-                    for (int i = 0; i < _pageBitmaps.Count; i++)
+                    // Keep cached pages while panning so pages that are on screen
+                    // never go blank and redraw during a pan.
+                    if (!_isPanning)
                     {
-                        if (i < firstCached || i > lastCached)
+                        for (int i = 0; i < _pageBitmaps.Count; i++)
                         {
-                            _pageBitmaps[i]?.Dispose();
-                            _pageBitmaps[i] = null;
-                            _pageRenderedScales[i] = 0;
+                            if (i < firstCached || i > lastCached)
+                            {
+                                _pageBitmaps[i]?.Dispose();
+                                _pageBitmaps[i] = null;
+                                _pageRenderedScales[i] = 0;
+                            }
                         }
                     }
 
@@ -1862,135 +1865,6 @@ public sealed partial class PdfViewerControl : UserControl
             _canvasInkSurface.IsHitTestVisible = hitTest;
             _canvasInkSurface.SetFallbackCursor(_document is not null ? _inkTool : InkTool.None, _isPanning);
         }
-
-        SyncToolCursor();
-    }
-
-    private void InkSurface_PointerEntered(object sender, PointerRoutedEventArgs e)
-    {
-        if (sender is not InkSurface surface) return;
-        _hoveredSurfaces.Add(surface);
-        _lastCursorPos = e.GetCurrentPoint(ToolCursorOverlay).Position;
-        SyncToolCursor();
-    }
-
-    private void InkSurface_PointerExited(object sender, PointerRoutedEventArgs e)
-    {
-        if (sender is not InkSurface surface) return;
-        _hoveredSurfaces.Remove(surface);
-        SyncToolCursor();
-    }
-
-    private void PageScrollViewer_CursorMoved(object sender, PointerRoutedEventArgs e)
-    {
-        if (_document is null || (!_isPanning && _inkTool == InkTool.None)) return;
-        _lastCursorPos = e.GetCurrentPoint(ToolCursorOverlay).Position;
-        if (_hoveredSurfaces.Count > 0 || _isPanning)
-            PositionActiveCursorIcon(_lastCursorPos.Value);
-    }
-
-    private void HideToolCursorOverlay()
-    {
-        ToolCursorOverlay.Visibility = Visibility.Collapsed;
-        PencilCursorIcon.Visibility = Visibility.Collapsed;
-        HighlighterCursorIcon.Visibility = Visibility.Collapsed;
-        EraserCursorIcon.Visibility = Visibility.Collapsed;
-        HandOpenCursorIcon.Visibility = Visibility.Collapsed;
-        HandGrabCursorIcon.Visibility = Visibility.Collapsed;
-    }
-
-    private void SyncToolCursor()
-    {
-        bool show = _document is not null && (_hoveredSurfaces.Count > 0 || _isPanning) && (_isPanning || _inkTool != InkTool.None);
-        if (!show)
-        {
-            HideToolCursorOverlay();
-            return;
-        }
-
-        PencilCursorIcon.Visibility = Visibility.Collapsed;
-        HighlighterCursorIcon.Visibility = Visibility.Collapsed;
-        EraserCursorIcon.Visibility = Visibility.Collapsed;
-        HandOpenCursorIcon.Visibility = Visibility.Collapsed;
-        HandGrabCursorIcon.Visibility = Visibility.Collapsed;
-
-        if (_isPanning)
-        {
-            HandGrabCursorIcon.Visibility = Visibility.Visible;
-        }
-        else
-        {
-            switch (_inkTool)
-            {
-                case InkTool.Pencil:
-                    var penBrush = InkGeometry.BrushFromHex(_inkColor);
-                    PencilCursorBody.Fill = penBrush;
-                    PencilCursorTip.Fill = penBrush;
-                    PencilCursorIcon.Visibility = Visibility.Visible;
-                    break;
-                case InkTool.Highlighter:
-                    var hlBrush = InkGeometry.BrushFromHex(_highlighterColor);
-                    HighlighterCursorTip.Fill = hlBrush;
-                    HighlighterCursorBand.Fill = hlBrush;
-                    HighlighterCursorIcon.Visibility = Visibility.Visible;
-                    break;
-                case InkTool.Eraser:
-                    EraserCursorIcon.Visibility = Visibility.Visible;
-                    break;
-                case InkTool.Hand:
-                    HandOpenCursorIcon.Visibility = Visibility.Visible;
-                    break;
-            }
-        }
-
-        ToolCursorOverlay.Visibility = Visibility.Visible;
-        if (_lastCursorPos.HasValue)
-            PositionActiveCursorIcon(_lastCursorPos.Value);
-    }
-
-    private void PositionActiveCursorIcon(Windows.Foundation.Point pos)
-    {
-        double offsetX;
-        double offsetY;
-        Canvas activeIcon;
-
-        if (_isPanning)
-        {
-            activeIcon = HandGrabCursorIcon;
-            offsetX = 12;
-            offsetY = 12;
-        }
-        else
-        {
-            switch (_inkTool)
-            {
-                case InkTool.Pencil:
-                    activeIcon = PencilCursorIcon;
-                    offsetX = 0; // slight offset so it sits right beside the pinpoint cross
-                    offsetY = 28;
-                    break;
-                case InkTool.Highlighter:
-                    activeIcon = HighlighterCursorIcon;
-                    offsetX = 0;
-                    offsetY = 28;
-                    break;
-                case InkTool.Eraser:
-                    activeIcon = EraserCursorIcon;
-                    offsetX = 0;
-                    offsetY = 28;
-                    break;
-                case InkTool.Hand:
-                    activeIcon = HandOpenCursorIcon;
-                    offsetX = 12;
-                    offsetY = 12;
-                    break;
-                default:
-                    return;
-            }
-        }
-
-        Canvas.SetLeft(activeIcon, pos.X - offsetX);
-        Canvas.SetTop(activeIcon, pos.Y - offsetY);
     }
 
     private void PageCanvas_PointerPressed(object sender, PointerRoutedEventArgs e)
@@ -2689,7 +2563,7 @@ public sealed partial class PdfViewerControl : UserControl
         _panStartVertical = PageScrollViewer.VerticalOffset;
         _panStartPoint = e.GetCurrentPoint(PageScrollViewer).Position;
         try { PageScrollViewer.CapturePointer(e.Pointer); } catch { }
-        SyncToolCursor();
+        UpdateInkHitTest();
     }
 
     private void UpdatePan(PointerRoutedEventArgs e)
@@ -2707,7 +2581,10 @@ public sealed partial class PdfViewerControl : UserControl
         _isPanning = false;
         _panPointer = null;
         try { PageScrollViewer.ReleasePointerCapture(pointer); } catch { }
-        SyncToolCursor();
+        UpdateInkHitTest();
+        // Pages that came into view during the pan render now that it has stopped.
+        _renderTimer.Stop();
+        _renderTimer.Start();
     }
 
     private void PageScrollViewer_PanPressed(object sender, PointerRoutedEventArgs e)
